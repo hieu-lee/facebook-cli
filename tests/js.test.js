@@ -360,6 +360,28 @@ console.log('js removed-newest ok');
     assert.strictEqual(await F2.openFromList('/messages/e2ee/t/1/'), true);
     assert.deepStrictEqual(opened, ['/messages/e2ee/t/1/']);
   }
+  // French presence text is metadata only ahead of the title: a message or
+  // a thread actually named "En ligne" keeps its text
+  const fixed = texts => {
+    const rows = texts.map((text, i) => ({
+      text,
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (2000 + i) + '/' : null) } : null),
+    }));
+    return {
+      parentElement: null, scrollHeight: rows.length * 100, clientHeight: 500, scrollTop: 0,
+      querySelector: () => true, querySelectorAll: () => rows,
+    };
+  };
+  const pres = await run(fixed([
+    ['Alice', 'En ligne', '·', '1 min'],
+    ['En ligne', 'Bob', 'salut', '·', '2 min'],
+    ['En ligne', '·', '3 min'],
+  ]), 10);
+  assert.strictEqual(pres.chats[0].name, 'Alice');
+  assert.strictEqual(pres.chats[0].preview, 'En ligne');
+  assert.strictEqual(pres.chats[1].name, 'Bob');
+  assert.strictEqual(pres.chats[1].preview, 'salut');
+  assert.strictEqual(pres.chats[2].name, 'En ligne');
   console.log('js chats ok');
 
   // Regression (BlindFB #30): Facebook can accept the PIN and still fail
