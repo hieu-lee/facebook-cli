@@ -95,6 +95,8 @@ Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a U
 | `group-join <group>` | idempotent; reports joined or requested; membership questions come back as `questions<TAB>n` then `q<TAB>text` lines |
 | `group-apply <group> <answer>...` | join by answering the membership questions in displayed order; a choice question takes the option text |
 | `group-leave <group>` | idempotent; a pending request is left alone |
+| `group-create <name> --privacy public\|private [--hidden] [--dry]` | verified `created<TAB>group-URL` receipt; never sends invitations |
+| `group-invite <group> <friend>... [--dry]` | exact-name search; verified `invited<TAB>count` receipt |
 | `friend-add <ref\|url\|@handle\|id>` | idempotent; reports existing friends or a pending request; plain names are refused (search first, use the ref) |
 
 | Other | |

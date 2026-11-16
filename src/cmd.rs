@@ -6,6 +6,10 @@ use crate::daemon::{Daemon, Out};
 /// and close the page that is still restoring the chat history.
 const UNLOCK_EXTRA_SECS: u64 = 300;
 
+/// Seconds `group-create` may spend beyond the base allowance: the create
+/// form's page loads and privacy-picker waits run past the base limit.
+const POST_EXTRA_SECS: u64 = 120;
+
 fn command_limit(argv: &[String], base: u64) -> u64 {
     match argv.first().map(String::as_str) {
         // login waits for a human (Allow click, checkbox, 2FA): it has its own, longer limits
@@ -19,6 +23,7 @@ fn command_limit(argv: &[String], base: u64) -> u64 {
                 .count() as u64;
             base.saturating_add(files.saturating_mul(130))
         }
+        Some("group-create") => base.saturating_add(POST_EXTRA_SECS),
         _ => base,
     }
 }
@@ -98,6 +103,8 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "group-join" => crate::act::group_join(d, &argv[1..], out).await,
         "group-apply" => crate::act::group_apply(d, &argv[1..], out).await,
         "group-leave" => crate::act::group_leave(d, &argv[1..], out).await,
+        "group-create" => crate::group_create::group_create(d, &argv[1..], out).await,
+        "group-invite" => crate::group_invite::group_invite(d, &argv[1..], out).await,
         "friend-add" => crate::act::friend_add(d, &argv[1..], out).await,
         "unsend" => crate::messenger::unsend(d, &argv[1..], out).await,
         "msgreact" => crate::messenger::msgreact(d, &argv[1..], out).await,
