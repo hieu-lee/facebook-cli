@@ -732,6 +732,44 @@ console.log('js removed-newest ok');
   assert.strictEqual(global.window.__fbFeed.atEnd().loading, true);
   console.log('js atEnd ok');
 
+  // reelRoot: a reel page's current reel is the unit snapped to the middle
+  // of the screen; the next reel's identical "More options" button must
+  // never be picked. Off a reel page there is no reel root.
+  {
+    const bodyEl = { parentElement: null, querySelector: () => null, querySelectorAll: () => [] };
+    const mkUnit = (top, bottom) => {
+      const button = { getAttribute: k => (k === 'aria-label' ? 'More options' : null), querySelector: () => null, querySelectorAll: () => [] };
+      const rail = { querySelector: () => null, querySelectorAll: () => [], parentElement: null };
+      const unit = {
+        querySelector: sel => (sel === 'video' ? {} : null),
+        querySelectorAll: () => [button],
+        parentElement: null,
+        getBoundingClientRect: () => ({ top, bottom }),
+      };
+      button.parentElement = rail; rail.parentElement = unit;
+      return { unit, button };
+    };
+    const A = mkUnit(-100, 900), B = mkUnit(900, 1900);
+    const mainEl = { querySelector: () => ({}), querySelectorAll: () => [A.button, B.button], parentElement: bodyEl };
+    A.unit.parentElement = mainEl; B.unit.parentElement = mainEl;
+    global.document = {
+      body: bodyEl,
+      querySelectorAll: sel => (sel.includes('aria-haspopup') ? [A.button, B.button] : []),
+      querySelector: () => null,
+    };
+    global.location = { pathname: '/reel/1174401988609147/', href: 'https://www.facebook.com/reel/1174401988609147/' };
+    global.innerHeight = 800;
+    global.window = { __fb: { ...F, visible: () => true } };
+    new Function(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8')).call(global.window);
+    assert.strictEqual(global.window.__fbFeed.reelRoot(), A.unit, 'the centered reel unit wins');
+    global.location = { pathname: '/watch/', href: 'https://www.facebook.com/watch/' };
+    assert.strictEqual(global.window.__fbFeed.reelRoot(), null, 'no reel root off a reel page');
+    global.location = { pathname: '/reel/1174401988609147/', href: 'https://www.facebook.com/reel/1174401988609147/' };
+    global.document = { body: bodyEl, querySelectorAll: sel => (sel.includes('aria-haspopup') ? [B.button] : []), querySelector: () => null };
+    assert.strictEqual(global.window.__fbFeed.reelRoot(), B.unit, 'a lone reel unit is used even off-centre');
+    console.log('js reelRoot ok');
+  }
+
   // feed step: a group post's author ref is the poster's profile path, not
   // the group link, and not the group name merged into the author name
   global.Node = { DOCUMENT_POSITION_FOLLOWING: 4 };
