@@ -590,6 +590,31 @@ console.log('js removed-newest ok');
   const slow = await run(mkSlow(40), 400);
   assert.strictEqual(slow.chats.length, 40, 'slow pagination is awaited, not cut at the first page');
   assert.strictEqual(slow.complete, true);
+  // presence: the "Active now" chunk is the chat's status — captured as its
+  // own field, never folded into the name; a row without one gets ""
+  const mkPres = () => {
+    const texts = [
+      ['Active now', 'Bea', 'hello', '·', '2m'],
+      ['Cal', 'hey', '·', '3m'],
+      ['Active 5m ago', 'Dee', 'yo', '·', '1h'],
+    ];
+    const row = i => ({
+      text: texts[i],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (3000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      scrollHeight: 300, clientHeight: 500, scrollTop: 0,
+      querySelector: () => true,
+      querySelectorAll: () => texts.map((_, i) => row(i)),
+    };
+  };
+  const pres = await run(mkPres(), 10);
+  assert.strictEqual(pres.chats.length, 3);
+  assert.strictEqual(pres.chats[0].presence, 'Active now');
+  assert.strictEqual(pres.chats[0].name, 'Bea');
+  assert.strictEqual(pres.chats[1].presence, '');
+  assert.strictEqual(pres.chats[2].presence, 'Active 5m ago');
   console.log('js chats ok');
 })().then(async () => {
   // pageLoading: Facebook's three in-flight markers, and only those

@@ -12,6 +12,8 @@ pub struct Chat {
     pub time: String,
     pub unread: bool,
     pub group: bool,
+    /// Facebook's own activity text for the chat ("Active now", "Active 5m ago"), empty when the row shows none.
+    pub presence: String,
 }
 
 impl Chat {
@@ -67,6 +69,7 @@ async fn scan_open_list(b: &Browser, t: &Tab, n: usize, archived: bool) -> Res<(
                     time: c["time"].as_str().unwrap_or("").to_string(),
                     unread: c["unread"] == Value::Bool(true),
                     group: c["group"] == Value::Bool(true),
+                    presence: c["presence"].as_str().unwrap_or("").to_string(),
                 })
                 .collect()
         })
@@ -162,13 +165,15 @@ impl ChatCache {
         let list = lines
             .filter_map(|l| {
                 let f: Vec<&str> = l.split('\t').collect();
-                (f.len() == 6).then(|| Chat {
+                // cache files written before the presence field have 6 fields, not 7
+                (f.len() == 6 || f.len() == 7).then(|| Chat {
                     path: f[0].into(),
                     name: f[1].into(),
                     time: f[2].into(),
                     unread: f[3] == "1",
                     group: f[4] == "1",
                     preview: f[5].into(),
+                    presence: if f.len() == 7 { f[6].into() } else { String::new() },
                 })
             })
             .collect();
@@ -189,13 +194,14 @@ impl ChatCache {
         for c in &self.list {
             let clean = |x: &str| x.replace(['\t', '\n'], " ");
             s.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 c.path,
                 clean(&c.name),
                 clean(&c.time),
                 c.unread as u8,
                 c.group as u8,
-                clean(&c.preview)
+                clean(&c.preview),
+                clean(&c.presence)
             ));
         }
         let _ = std::fs::write(path, s);
@@ -261,12 +267,13 @@ pub fn trunc(s: &str, n: usize) -> String {
 }
 
 pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
-    let a = crate::ops::parse(args, &[], &["unread", "archived"])?;
+    let a = crate::ops::parse(args, &[], &["unread", "archived", "active"])?;
     let n = a.n.unwrap_or(20);
     let only_unread = a.flag("unread");
+    let only_active = a.flag("active");
     let q = (!a.pos.is_empty()).then(|| a.pos.join(" ").to_lowercase());
     let b = d.browser(out).await?;
-    let want = if q.is_some() || only_unread {
+    let want = if q.is_some() || only_unread || only_active {
         n.max(100)
     } else {
         n.max(30)
@@ -282,6 +289,9 @@ pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         if only_unread && !c.unread {
             continue;
         }
+        if only_active && c.presence.is_empty() {
+            continue;
+        }
         if let Some(q) = &q
             && !c.name.to_lowercase().contains(q)
         {
@@ -292,12 +302,13 @@ pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         }
         shown += 1;
         out.line(format!(
-            "{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}",
             d.refs.put('c', &c.path),
             flags(&c),
             one_line(&c.time),
             one_line(&c.name),
-            trunc(&one_line(&c.preview), 80)
+            trunc(&one_line(&c.preview), 80),
+            one_line(&c.presence)
         ));
     }
     Ok(())
@@ -1377,6 +1388,7 @@ mod tests {
             time: String::new(),
             unread,
             group,
+            presence: String::new(),
         };
         assert_eq!(flags(&c("/messages/t/1/", false, false)), "-");
         assert_eq!(flags(&c("/messages/e2ee/t/1/", true, false)), "!e");
