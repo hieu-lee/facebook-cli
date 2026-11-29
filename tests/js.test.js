@@ -624,6 +624,11 @@ console.log('js removed-newest ok');
       ['Aktivní před 5 min', 'Cal', 'hej', '·', '3m'],
       ['Aktívne pred chvíľou', 'Dee', 'cau', '·', '1h'],
       ['Eve', 'Aktivní teď by bylo hezké', '·', '2h'],
+      ['Aktivní před chvílí', 'Fay', 'cau', '·', '4m'],
+      ['Aktívne pred 5 min', 'Gil', 'hej', '·', '5m'],
+      ['Aktívne teraz', 'Hal', 'ahoj', '·', '6m'],
+      ['Iva', 'Aktivní před obědem, potom už ne', '·', '2h'],
+      ['Aktivní před důchodem', 'poslední zpráva', '·', '3h'],
     ];
     const row = i => ({
       text: texts[i],
@@ -637,13 +642,27 @@ console.log('js removed-newest ok');
     };
   };
   const presCs = await run(mkPresCs(), 10);
-  assert.strictEqual(presCs.chats.length, 4);
+  assert.strictEqual(presCs.chats.length, 9);
   assert.strictEqual(presCs.chats[0].presence, 'Aktivní teď');
   assert.strictEqual(presCs.chats[0].name, 'Bea');
   assert.strictEqual(presCs.chats[1].presence, 'Aktivní před 5 min');
   assert.strictEqual(presCs.chats[2].presence, 'Aktívne pred chvíľou');
   assert.strictEqual(presCs.chats[3].presence, '', 'a preview merely starting with the word is not a status');
   assert.strictEqual(presCs.chats[3].name, 'Eve');
+  assert.strictEqual(presCs.chats[4].presence, 'Aktivní před chvílí');
+  assert.strictEqual(presCs.chats[4].name, 'Fay');
+  assert.strictEqual(presCs.chats[5].presence, 'Aktívne pred 5 min');
+  assert.strictEqual(presCs.chats[6].presence, 'Aktívne teraz');
+  // před/pred without a real time expression is text, not a status: the
+  // preview sentence stays the preview, and the group title stays the name
+  // (a bare "před .+" once stripped both, promoting the preview to the name
+  // and breaking name-based lookup).
+  assert.strictEqual(presCs.chats[7].presence, '', 'a preview sentence is not a status');
+  assert.strictEqual(presCs.chats[7].name, 'Iva');
+  assert.strictEqual(presCs.chats[7].preview, 'Aktivní před obědem, potom už ne');
+  assert.strictEqual(presCs.chats[8].presence, '', 'a group title is not a status');
+  assert.strictEqual(presCs.chats[8].name, 'Aktivní před důchodem');
+  assert.strictEqual(presCs.chats[8].preview, 'poslední zpráva');
   console.log('js chats ok');
 })().then(async () => {
   // pageLoading: Facebook's three in-flight markers, and only those

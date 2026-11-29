@@ -202,7 +202,10 @@
     // "Aktivní dnes", "Aktivní včera" — without them a Czech account's rows
     // never carry a status and `chats --active` answers empty (BlindFB #34).
     // Slovak alongside, same shape: "Aktívne teraz", "Aktívne pred 5 min".
-    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|En ligne|Acti(f|ve) (maintenant|il y a .+|aujourd[’']hui|hier)|Aktivní (teď|před .+|dnes|včera)|Aktívn\w+ (teraz|pred .+|dnes|včera))$/i;
+    // před/pred count only with a real time expression after them (a number
+    // plus a unit, or chvílí/chvíľou): a chat title or preview that merely
+    // starts "Aktivní před …" is text, never a status.
+    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|En ligne|Acti(f|ve) (maintenant|il y a .+|aujourd[’']hui|hier)|Aktivní (teď|před (\d+\s*(min|h|hod|d)\b.*|chvílí)|dnes|včera)|Aktívn\w+ (teraz|pred (\d+\s*(min|h|hod|d)\b.*|chvíľou)|dnes|včera))$/i;
     // the presence chunk is the chat's current status: kept as its own field
     // so callers can show it and filter on it, never folded into the name
     const pres=ch.find(c=>PRES.test(c))||'';
