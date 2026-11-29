@@ -198,7 +198,11 @@
     // presence text ("Active now", "Active 5m ago") renders as its own chunk
     // ahead of the title on some rows; it is not part of the chat's name
     // French forms supposed: "En ligne", "Actif il y a 5 min", "Actif aujourd’hui".
-    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|En ligne|Acti(f|ve) (maintenant|il y a .+|aujourd[’']hui|hier))$/i;
+    // Czech forms: "Aktivní teď", "Aktivní před 5 min", "Aktivní před chvílí",
+    // "Aktivní dnes", "Aktivní včera" — without them a Czech account's rows
+    // never carry a status and `chats --active` answers empty (BlindFB #34).
+    // Slovak alongside, same shape: "Aktívne teraz", "Aktívne pred 5 min".
+    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|En ligne|Acti(f|ve) (maintenant|il y a .+|aujourd[’']hui|hier)|Aktivní (teď|před .+|dnes|včera)|Aktívn\w+ (teraz|pred .+|dnes|včera))$/i;
     // the presence chunk is the chat's current status: kept as its own field
     // so callers can show it and filter on it, never folded into the name
     const pres=ch.find(c=>PRES.test(c))||'';

@@ -615,6 +615,35 @@ console.log('js removed-newest ok');
   assert.strictEqual(pres.chats[0].name, 'Bea');
   assert.strictEqual(pres.chats[1].presence, '');
   assert.strictEqual(pres.chats[2].presence, 'Active 5m ago');
+  // BlindFB #34: Czech and Slovak presence text is a status too — without
+  // it a Czech account's rows never carry one and `chats --active` (the
+  // Active contacts view) answers empty while contacts are active.
+  const mkPresCs = () => {
+    const texts = [
+      ['Aktivní teď', 'Bea', 'ahoj', '·', '2m'],
+      ['Aktivní před 5 min', 'Cal', 'hej', '·', '3m'],
+      ['Aktívne pred chvíľou', 'Dee', 'cau', '·', '1h'],
+      ['Eve', 'Aktivní teď by bylo hezké', '·', '2h'],
+    ];
+    const row = i => ({
+      text: texts[i],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (4000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      scrollHeight: 300, clientHeight: 500, scrollTop: 0,
+      querySelector: () => true,
+      querySelectorAll: () => texts.map((_, i) => row(i)),
+    };
+  };
+  const presCs = await run(mkPresCs(), 10);
+  assert.strictEqual(presCs.chats.length, 4);
+  assert.strictEqual(presCs.chats[0].presence, 'Aktivní teď');
+  assert.strictEqual(presCs.chats[0].name, 'Bea');
+  assert.strictEqual(presCs.chats[1].presence, 'Aktivní před 5 min');
+  assert.strictEqual(presCs.chats[2].presence, 'Aktívne pred chvíľou');
+  assert.strictEqual(presCs.chats[3].presence, '', 'a preview merely starting with the word is not a status');
+  assert.strictEqual(presCs.chats[3].name, 'Eve');
   console.log('js chats ok');
 })().then(async () => {
   // pageLoading: Facebook's three in-flight markers, and only those
