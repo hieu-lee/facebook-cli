@@ -244,19 +244,20 @@ console.log('js removed-newest ok');
   assert.strictEqual(lazy.chats.length, 40); // pagination that lands after reaching the bottom is awaited
   assert.strictEqual(lazy.complete, true);
   // Czech/Slovak presence text is dropped like the English form, not folded
-  // into the chat's name: "Aktivní teď" is the row's status, "Bea" its name.
+  // into the chat's name: "Právě aktivní" is the row's status, "Bea" its
+  // name. Forms as Facebook renders them live (2026-11-29).
   const mkCs = () => {
     const texts = [
-      ['Aktivní teď', 'Bea', 'ahoj', '·', '2m'],
-      ['Aktívne pred chvíľou', 'Cal', 'cau', '·', '3m'],
-      ['Aktivní před 5 min', 'Dee', 'hej', '·', '1h'],
-      ['Aktivní před chvílí', 'Eli', 'cau', '·', '4m'],
-      ['Aktívne pred 5 min', 'Fay', 'hej', '·', '5m'],
-      ['Aktívne teraz', 'Gil', 'ahoj', '·', '6m'],
-      ['Iva', 'Aktivní před obědem, potom už ne', '·', '2h'],
-      ['Aktivní před důchodem', 'poslední zpráva', '·', '3h'],
-      ['Aktivní před hodinou', 'Hal', 'ahoj', '·', '1h'],
-      ['Aktívne pred hodinou', 'Ivo', 'cau', '·', '2h'],
+      ['Právě aktivní', 'Bea', 'ahoj', '·', '2 min'],
+      ['Teraz aktívne', 'Cal', 'cau', '·', '3 min'],
+      ['Aktivní před 5 min', 'Dee', 'hej', '·', '1 h'],
+      ['Aktivní před 1r', 'Eli', 'cau', '·', '4 t'],
+      ['Aktívny/-a pred 5 min', 'Fay', 'hej', '·', '5 min'],
+      ['Aktívny/-a pred 3 d.', 'Gil', 'ahoj', '·', '6 d.'],
+      ['Iva', 'Aktivní před obědem, potom už ne', '·', '2 h'],
+      ['Aktivní před důchodem', 'poslední zpráva', '·', '3 h'],
+      ['Aktivní před 1 t', 'Hal', 'ahoj', '·', '1 t'],
+      ['Active 1w ago', 'Ivo', 'cau', '·', '2w'],
     ];
     const row = i => ({
       text: texts[i],
@@ -277,7 +278,7 @@ console.log('js removed-newest ok');
   assert.strictEqual(cs.chats[3].name, 'Eli');
   assert.strictEqual(cs.chats[4].name, 'Fay');
   assert.strictEqual(cs.chats[5].name, 'Gil');
-  // "an hour ago" is a real time expression too: the chunk is presence,
+  // weeks and years are real time expressions too: the chunk is presence,
   // so the name after it is the chat's name
   assert.strictEqual(cs.chats[8].name, 'Hal');
   assert.strictEqual(cs.chats[9].name, 'Ivo');

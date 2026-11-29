@@ -104,14 +104,17 @@
     const time=dot>=0?ch[dot+1]||'':'';
     // presence text ("Active now", "Active 5m ago") renders as its own chunk
     // ahead of the title on some rows; it is not part of the chat's name
-    // Czech forms: "Aktivní teď", "Aktivní před 5 min", "Aktivní před chvílí",
-    // "Aktivní dnes", "Aktivní včera" — without them a Czech account's rows
-    // fold the activity text into the name/preview instead of dropping it.
-    // Slovak alongside, same shape: "Aktívne teraz", "Aktívne pred 5 min".
-    // před/pred count only with a real time expression after them (a number
-    // plus a unit, or chvílí/chvíľou): a chat title or preview that merely
-    // starts "Aktivní před …" is text, not presence, and must not be dropped.
-    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|Aktivní (teď|před (\d+\s*(min|h|hod|d)\b.*|chvílí|hodinou)|dnes|včera)|Aktívn\w+ (teraz|pred (\d+\s*(min|h|hod|d)\b.*|chvíľou|hodinou)|dnes|včera))$/i;
+    // The wording comes from Facebook's usePresenceUnifiedStatusText, read
+    // live per language (2026-11-29): "<now>" or "<ago> {time}", where time
+    // is BaseRelativeTimestampUtils' minimized form. Only those two shapes
+    // exist. Without the Czech form a Czech account's rows put "Právě
+    // aktivní" in the chat's name and the real name in the preview.
+    //   en  Active now      | Active {5m,2h,3d,1w,1y} ago
+    //   cs  Právě aktivní   | Aktivní před {5 min,2 h,3 d,1 t,1r}
+    //   sk  Teraz aktívne   | Aktívny/-a pred {5 min,2 h,3 d.,1 t.,1 r.}
+    // Anchored to the whole chunk with a real number + unit, so a title or
+    // preview that merely starts with the same words is text, not presence.
+    const PRES=/^(Active (now|\d+\s*[smhdwy] ago)|Právě aktivní|Aktivní před \d+\s*(min|h|d|t|r)|Teraz aktívne|Aktívny\/-a pred \d+\s*(min|h|d\.?|t\.?|r\.?))$/i;
     const body=ch.slice(0,dot>=0?dot:ch.length).filter(c=>!PRES.test(c));
     const bold=+getComputedStyle(row.querySelector('span')||row).fontWeight>=600;
     seen.set(href,{href,name:body[0]||'',preview:body.slice(1).join(' '),time,unread:bold,group:/\/t\/\d+\/?$/.test(href)&&!!a.getAttribute('aria-label')&&/:/.test(a.getAttribute('aria-label'))});
