@@ -60,13 +60,17 @@
   await waitFor(labelled,6000,100);
   const msgCount=l=>l.filter(m=>!m.d).length;
   let acc=snapshot(log);
-  let prev=-1,stable=0;
+  let prev=-1,lastGrow=Date.now();
   // scroll up until enough history is mounted; rows that get unmounted on the way stay in `acc`
   for(let i=0;i<60&&msgCount(acc)<n+3;i++){
    await dismissRestore();
    const have=msgCount(acc);
-   if(have===prev){if(++stable>=4)break;}else stable=0; // ~1s without growth = start of the conversation
-   prev=have;
+   if(have!==prev){prev=have;lastGrow=Date.now();}
+   // Messenger can take seconds to fetch the next history chunk after
+   // the scroll reaches the top; ~1s without growth proved only the
+   // first mounted window. Require a sustained 3.5s with no growth
+   // before calling this the start of the conversation.
+   if(Date.now()-lastGrow>=3500)break;
    if(sc)sc.scrollTop=0;else window.scrollTo(0,0);
    await sleep(250);
    await waitFor(labelled,3000,100);
