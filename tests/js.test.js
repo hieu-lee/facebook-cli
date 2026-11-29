@@ -630,6 +630,74 @@ console.log('js removed-newest ok');
   assert.strictEqual(F.pageLoading(idleRoot), false);
   console.log('js pageLoading ok');
 
+  // BlindFB #33: a history read must not call the first mounted window
+  // the whole conversation when Messenger takes seconds to fetch the
+  // next chunk. 40 messages, 27 mounted, the rest land ~2.5s after the
+  // scroll first reaches the top (the old ~1s stability check returned 27).
+  {
+    const total = 40;
+    let mounted = 27, top = 0, grown = null;
+    const article = i => ({
+      getAttribute: () => null,
+      closest: () => article._self || null,
+      getBoundingClientRect: () => ({ right: 100, left: 0, width: 100, height: 10 }),
+      querySelector: s => (s.includes('data-message-id') ? { getAttribute: () => 'm' + i } : s.includes('aria-label') ? {} : null),
+      querySelectorAll: s => (s.includes('aria-label') ? [{ getAttribute: () => 'At 4:05 PM, Alice: msg ' + i }] : []),
+    });
+    const mkArticle = i => { const a = article(i); a.closest = () => a; return a; };
+    const log = {
+      parentElement: null,
+      clientHeight: 500,
+      get scrollHeight() { return mounted * 100; },
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.max(0, Math.min(v, this.scrollHeight - 500));
+        if (top === 0 && mounted < total && !grown)
+          grown = setTimeout(() => { mounted = total; grown = null; }, 2500);
+      },
+      querySelectorAll: s => {
+        if (s.includes('progressbar') || s.includes('aria-busy') || s.includes('loading-state')) return [];
+        return Array.from({ length: mounted }, (_, k) => mkArticle(total - mounted + k));
+      },
+    };
+    const F3 = { ...F };
+    global.window = { __fb: F3 };
+    global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: s => (s === '[role=log]' ? log : null) };
+    global.getComputedStyle = () => ({ overflowY: 'auto', visibility: 'visible' });
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    const out = await F3.read(1000000);
+    assert.strictEqual(out.msgs.length, total, 'slow history fetch is awaited, not cut at the first window');
+    assert.strictEqual(out.complete, true);
+    console.log('js read slow history ok');
+  }
+
+  // BlindFB #33: Czech Messenger names the delete item "Odstranit chat",
+  // which the delete matcher missed (it only knew "Smazat") — deleteChat
+  // reported "delete is not offered" while listing that very item.
+  {
+    let menuOpen = false;
+    const items = ['Označit jako přečtené', 'Archivovat chat', 'Odstranit chat'].map(text => ({
+      innerText: text, isConnected: true, getClientRects: () => [1],
+    }));
+    const row = {
+      scrollIntoView: () => {},
+      querySelector: s => (s.includes('a[') ? { getAttribute: () => '/t/123/' } : {}),
+    };
+    const grid = { parentElement: null, querySelectorAll: s => (s.includes('row') ? [row] : []) };
+    const F4 = { ...F, press: () => { menuOpen = true; } };
+    global.window = { __fb: F4 };
+    global.document = {
+      body: {}, documentElement: {},
+      querySelectorAll: s => (s.includes('menuitem') ? (menuOpen ? items : []) : []),
+      querySelector: s => (s === '[role=grid]' ? grid : null),
+      dispatchEvent: () => {},
+    };
+    global.getComputedStyle = () => ({ overflowY: 'auto', visibility: 'visible' });
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    assert.deepStrictEqual(await F4.deleteChat('/t/123/', true), { dry: true }, 'Czech "Odstranit chat" must be offered as delete');
+    console.log('js deleteChat Czech menu ok');
+  }
+
   const opsSrc = fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8');
   const F2 = { ...F };
   global.window = { __fb: F2 };

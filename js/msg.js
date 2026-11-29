@@ -60,7 +60,7 @@
   await waitFor(labelled,6000,100);
   const msgCount=l=>l.filter(m=>!m.d).length;
   let acc=snapshot(log);
-  let prev=-1,stable=0,complete=false;
+  let prev=-1,complete=false,lastGrow=Date.now();
   // a full-history read (--all passes a huge n) needs far more scroll rounds
   // than a page; the round cap scales with what was asked for
   const maxRounds=n>500?600:60;
@@ -68,8 +68,15 @@
   for(let i=0;i<maxRounds&&msgCount(acc)<n+3;i++){
    await dismissRestore();
    const have=msgCount(acc);
-   if(have===prev){if(++stable>=4){complete=true;break;}}else stable=0; // ~1s without growth = start of the conversation
-   prev=have;
+   if(have!==prev){prev=have;lastGrow=Date.now();}
+   // BlindFB #33: Messenger can take seconds to fetch the next history
+   // chunk after the scroll reaches the top. Four unchanged rounds (~1s)
+   // proved only the first mounted window (27 messages) and called it the
+   // whole conversation. Like the chat scan (#32), completeness needs a
+   // sustained 3.5s with no growth AND nothing still loading, while the
+   // scroll stays pinned to the top so the fetch stays asked.
+   let loading=false;try{loading=F.pageLoading(log);}catch(_){}
+   if(!loading&&Date.now()-lastGrow>=3500){complete=true;break;}
    if(sc)sc.scrollTop=0;else window.scrollTo(0,0);
    await sleep(250);
    await waitFor(labelled,3000,100);
@@ -625,7 +632,7 @@
   const btn=row.querySelector('[aria-haspopup="menu"],[aria-haspopup="true"]');
   if(!btn)return 'chat row has no actions menu';
   F.press(btn);
-  const DELETE=/^(Delete|Supprimer|Xóa|Удалить|Smazat|Vymazať|Kustuta)/i;
+  const DELETE=/^(Delete|Supprimer|Xóa|Удалить|Smazat|Odstranit|Vymazať|Odstrániť|Kustuta)/i;
   const firstLine=s=>clean(s||'').split('\n')[0].trim();
   const item=await waitFor(()=>[...document.querySelectorAll('[role=menuitem]')].find(i=>F.visible(i)&&DELETE.test(firstLine(i.innerText))),5000);
   if(!item){
