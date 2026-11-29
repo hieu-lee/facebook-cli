@@ -104,7 +104,11 @@
     const time=dot>=0?ch[dot+1]||'':'';
     // presence text ("Active now", "Active 5m ago") renders as its own chunk
     // ahead of the title on some rows; it is not part of the chat's name
-    const PRES=/^Active (now|\d+\s*[smhd]\s*ago|today|yesterday)$/i;
+    // Czech forms: "Aktivní teď", "Aktivní před 5 min", "Aktivní před chvílí",
+    // "Aktivní dnes", "Aktivní včera" — without them a Czech account's rows
+    // fold the activity text into the name/preview instead of dropping it.
+    // Slovak alongside, same shape: "Aktívne teraz", "Aktívne pred 5 min".
+    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|Aktivní (teď|před .+|dnes|včera)|Aktívn\w+ (teraz|pred .+|dnes|včera))$/i;
     const body=ch.slice(0,dot>=0?dot:ch.length).filter(c=>!PRES.test(c));
     const bold=+getComputedStyle(row.querySelector('span')||row).fontWeight>=600;
     seen.set(href,{href,name:body[0]||'',preview:body.slice(1).join(' '),time,unread:bold,group:/\/t\/\d+\/?$/.test(href)&&!!a.getAttribute('aria-label')&&/:/.test(a.getAttribute('aria-label'))});

@@ -243,6 +243,28 @@ console.log('js removed-newest ok');
   const lazy = await run(mk(40, true), 400);
   assert.strictEqual(lazy.chats.length, 40); // pagination that lands after reaching the bottom is awaited
   assert.strictEqual(lazy.complete, true);
+  // Czech/Slovak presence text is dropped like the English form, not folded
+  // into the chat's name: "Aktivní teď" is the row's status, "Bea" its name.
+  const mkCs = () => {
+    const texts = [
+      ['Aktivní teď', 'Bea', 'ahoj', '·', '2m'],
+      ['Aktívne pred chvíľou', 'Cal', 'cau', '·', '3m'],
+    ];
+    const row = i => ({
+      text: texts[i],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (2000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      scrollHeight: 300, clientHeight: 500, scrollTop: 0,
+      querySelector: () => true,
+      querySelectorAll: () => texts.map((_, i) => row(i)),
+    };
+  };
+  const cs = await run(mkCs(), 10);
+  assert.strictEqual(cs.chats.length, 2);
+  assert.strictEqual(cs.chats[0].name, 'Bea');
+  assert.strictEqual(cs.chats[1].name, 'Cal');
   console.log('js chats ok');
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;
