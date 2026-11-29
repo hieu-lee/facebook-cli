@@ -255,6 +255,8 @@ console.log('js removed-newest ok');
       ['Aktívne teraz', 'Gil', 'ahoj', '·', '6m'],
       ['Iva', 'Aktivní před obědem, potom už ne', '·', '2h'],
       ['Aktivní před důchodem', 'poslední zpráva', '·', '3h'],
+      ['Aktivní před hodinou', 'Hal', 'ahoj', '·', '1h'],
+      ['Aktívne pred hodinou', 'Ivo', 'cau', '·', '2h'],
     ];
     const row = i => ({
       text: texts[i],
@@ -267,14 +269,18 @@ console.log('js removed-newest ok');
       querySelectorAll: () => texts.map((_, i) => row(i)),
     };
   };
-  const cs = await run(mkCs(), 10);
-  assert.strictEqual(cs.chats.length, 8);
+  const cs = await run(mkCs(), 20);
+  assert.strictEqual(cs.chats.length, 10);
   assert.strictEqual(cs.chats[0].name, 'Bea');
   assert.strictEqual(cs.chats[1].name, 'Cal');
   assert.strictEqual(cs.chats[2].name, 'Dee');
   assert.strictEqual(cs.chats[3].name, 'Eli');
   assert.strictEqual(cs.chats[4].name, 'Fay');
   assert.strictEqual(cs.chats[5].name, 'Gil');
+  // "an hour ago" is a real time expression too: the chunk is presence,
+  // so the name after it is the chat's name
+  assert.strictEqual(cs.chats[8].name, 'Hal');
+  assert.strictEqual(cs.chats[9].name, 'Ivo');
   // před/pred without a real time expression is text, not presence: the
   // preview sentence stays the preview, and the group title stays the name
   // (a bare "před .+" once dropped both, promoting the preview to the name).
