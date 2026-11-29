@@ -243,6 +243,23 @@ console.log('js removed-newest ok');
   const lazy = await run(mk(40, true), 400);
   assert.strictEqual(lazy.chats.length, 40); // pagination that lands after reaching the bottom is awaited
   assert.strictEqual(lazy.complete, true);
+  // Facebook's current layout (live 2026-11-29): the grid itself does not
+  // scroll, a div INSIDE it does. An upward-only scroller search found
+  // nothing, so the scan read only the rows mounted at first (23 of 26
+  // chats on a reporter's account; 14 on a smaller window).
+  const mkInner = total => {
+    const inner = mk(total, false);
+    const rows = inner.querySelectorAll;
+    inner.querySelectorAll = () => [];
+    return {
+      parentElement: null, scrollHeight: 110, clientHeight: 110, scrollTop: 0,
+      querySelector: () => true,
+      querySelectorAll: s => (s === 'div' ? [inner] : rows()),
+    };
+  };
+  const inner = await run(mkInner(26), 400);
+  assert.strictEqual(inner.chats.length, 26, 'the scroll container inside the grid is scrolled');
+  assert.strictEqual(inner.complete, true);
   console.log('js chats ok');
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;

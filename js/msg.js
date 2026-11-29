@@ -18,7 +18,19 @@
   return {id:idEl?idEl.getAttribute('data-message-id'):'',t,from:mine===true?'me':sender,sender,mine,text,att:[...new Set(att)].join(','),re:re.join('')};
  };
  window.__fb.parseMessage=parseArticle;
- const scroller=log=>{let p=log;while(p&&p!==document.body){if(p.scrollHeight>p.clientHeight+20&&/auto|scroll/.test(getComputedStyle(p).overflowY))return p;p=p.parentElement;}return null;};
+ const scrolls=p=>p.scrollHeight>p.clientHeight+20&&/auto|scroll/.test(getComputedStyle(p).overflowY);
+ // Facebook now keeps the scroll container INSIDE the chat grid and the
+ // message log (live 2026-11-29: grid 110px tall, inner div 1160px of rows),
+ // not around them. An upward-only search found nothing, so the chat scan
+ // never scrolled past the rows mounted at first (14 or 23, by window size)
+ // and a history read never left the first window (27 messages). Ancestors
+ // still win; failing them, the tallest scrollable descendant is the list.
+ const scroller=log=>{
+  let p=log;while(p&&p!==document.body){if(scrolls(p))return p;p=p.parentElement;}
+  let best=null;
+  if(log&&log.querySelectorAll)for(const e of log.querySelectorAll('div'))if(scrolls(e)&&(!best||e.scrollHeight>best.scrollHeight))best=e;
+  return best;
+ };
  window.__fb.scroller=scroller;
  // Scroll a (virtualized) log to its newest rows and wait until its last row stops changing, so the
  // caller never works on rows that were mounted before the jump.
