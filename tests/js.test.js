@@ -249,6 +249,12 @@ console.log('js removed-newest ok');
     const texts = [
       ['Aktivní teď', 'Bea', 'ahoj', '·', '2m'],
       ['Aktívne pred chvíľou', 'Cal', 'cau', '·', '3m'],
+      ['Aktivní před 5 min', 'Dee', 'hej', '·', '1h'],
+      ['Aktivní před chvílí', 'Eli', 'cau', '·', '4m'],
+      ['Aktívne pred 5 min', 'Fay', 'hej', '·', '5m'],
+      ['Aktívne teraz', 'Gil', 'ahoj', '·', '6m'],
+      ['Iva', 'Aktivní před obědem, potom už ne', '·', '2h'],
+      ['Aktivní před důchodem', 'poslední zpráva', '·', '3h'],
     ];
     const row = i => ({
       text: texts[i],
@@ -262,9 +268,20 @@ console.log('js removed-newest ok');
     };
   };
   const cs = await run(mkCs(), 10);
-  assert.strictEqual(cs.chats.length, 2);
+  assert.strictEqual(cs.chats.length, 8);
   assert.strictEqual(cs.chats[0].name, 'Bea');
   assert.strictEqual(cs.chats[1].name, 'Cal');
+  assert.strictEqual(cs.chats[2].name, 'Dee');
+  assert.strictEqual(cs.chats[3].name, 'Eli');
+  assert.strictEqual(cs.chats[4].name, 'Fay');
+  assert.strictEqual(cs.chats[5].name, 'Gil');
+  // před/pred without a real time expression is text, not presence: the
+  // preview sentence stays the preview, and the group title stays the name
+  // (a bare "před .+" once dropped both, promoting the preview to the name).
+  assert.strictEqual(cs.chats[6].name, 'Iva');
+  assert.strictEqual(cs.chats[6].preview, 'Aktivní před obědem, potom už ne');
+  assert.strictEqual(cs.chats[7].name, 'Aktivní před důchodem');
+  assert.strictEqual(cs.chats[7].preview, 'poslední zpráva');
   console.log('js chats ok');
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;

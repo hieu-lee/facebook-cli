@@ -108,7 +108,10 @@
     // "Aktivní dnes", "Aktivní včera" — without them a Czech account's rows
     // fold the activity text into the name/preview instead of dropping it.
     // Slovak alongside, same shape: "Aktívne teraz", "Aktívne pred 5 min".
-    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|Aktivní (teď|před .+|dnes|včera)|Aktívn\w+ (teraz|pred .+|dnes|včera))$/i;
+    // před/pred count only with a real time expression after them (a number
+    // plus a unit, or chvílí/chvíľou): a chat title or preview that merely
+    // starts "Aktivní před …" is text, not presence, and must not be dropped.
+    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|Aktivní (teď|před (\d+\s*(min|h|hod|d)\b.*|chvílí)|dnes|včera)|Aktívn\w+ (teraz|pred (\d+\s*(min|h|hod|d)\b.*|chvíľou)|dnes|včera))$/i;
     const body=ch.slice(0,dot>=0?dot:ch.length).filter(c=>!PRES.test(c));
     const bold=+getComputedStyle(row.querySelector('span')||row).fontWeight>=600;
     seen.set(href,{href,name:body[0]||'',preview:body.slice(1).join(' '),time,unread:bold,group:/\/t\/\d+\/?$/.test(href)&&!!a.getAttribute('aria-label')&&/:/.test(a.getAttribute('aria-label'))});
