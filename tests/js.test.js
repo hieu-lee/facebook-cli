@@ -673,17 +673,13 @@ console.log('js removed-newest ok');
   // Active contacts view) answers empty while contacts are active.
   const mkPresCs = () => {
     const texts = [
-      ['Aktivní teď', 'Bea', 'ahoj', '·', '2m'],
-      ['Aktivní před 5 min', 'Cal', 'hej', '·', '3m'],
-      ['Aktívne pred chvíľou', 'Dee', 'cau', '·', '1h'],
-      ['Eve', 'Aktivní teď by bylo hezké', '·', '2h'],
-      ['Aktivní před chvílí', 'Fay', 'cau', '·', '4m'],
-      ['Aktívne pred 5 min', 'Gil', 'hej', '·', '5m'],
-      ['Aktívne teraz', 'Hal', 'ahoj', '·', '6m'],
+      // rows as Facebook renders them live in Czech / Slovak (2026-11-29)
+      ['Právě aktivní', 'CCB Staff Chat', 'Judy: Guess what?', '·', '2 t'],
+      ['Aktivní před 5 min', 'Cal', 'hej', '·', '3 h'],
+      ['Teraz aktívne', 'Dee', 'cau', '·', '1 d.'],
+      ['Eve', 'Právě aktivní by bylo hezké', '·', '2 h'],
       ['Iva', 'Aktivní před obědem, potom už ne', '·', '2h'],
       ['Aktivní před důchodem', 'poslední zpráva', '·', '3h'],
-      ['Aktivní před hodinou', 'Jan', 'ahoj', '·', '1h'],
-      ['Aktívne pred hodinou', 'Kat', 'cau', '·', '2h'],
     ];
     const row = i => ({
       text: texts[i],
@@ -696,32 +692,43 @@ console.log('js removed-newest ok');
       querySelectorAll: () => texts.map((_, i) => row(i)),
     };
   };
-  const presCs = await run(mkPresCs(), 20);
-  assert.strictEqual(presCs.chats.length, 11);
-  assert.strictEqual(presCs.chats[0].presence, 'Aktivní teď');
-  assert.strictEqual(presCs.chats[0].name, 'Bea');
+  const presCs = await run(mkPresCs(), 10);
+  assert.strictEqual(presCs.chats.length, 6);
+  // před/pred without a real time expression is text, not presence: the
+  // preview stays the preview and the group title stays the name
+  assert.strictEqual(presCs.chats[4].preview, 'Aktivní před obědem, potom už ne');
+  assert.strictEqual(presCs.chats[5].name, 'Aktivní před důchodem');
+  assert.strictEqual(presCs.chats[5].presence, '');
+  assert.strictEqual(presCs.chats[0].presence, 'Právě aktivní');
+  assert.strictEqual(presCs.chats[0].name, 'CCB Staff Chat', 'the status is never the name');
   assert.strictEqual(presCs.chats[1].presence, 'Aktivní před 5 min');
-  assert.strictEqual(presCs.chats[2].presence, 'Aktívne pred chvíľou');
+  assert.strictEqual(presCs.chats[2].presence, 'Teraz aktívne');
+  // every live form per language, and lookalikes that must stay text
+  const presOf = async chunks => (await run({ parentElement: null, scrollHeight: 300, clientHeight: 500, scrollTop: 0, querySelector: () => true,
+    querySelectorAll: () => chunks.map((c, i) => ({ text: [c, 'N' + i, 'p', '·', '1h'], querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (5000 + i) + '/' : null) } : null) })) }, 50)).chats.map(c => c.presence);
+  const live = ['Active now', 'Active 5m ago', 'Active 1w ago', 'Active 1y ago', 'En ligne', 'En ligne il y a 3 j', 'En ligne il y a 1 sem.', 'En ligne il y a 1 an',
+    'Právě aktivní', 'Aktivní před 2 h', 'Aktivní před 1 t', 'Aktivní před 1r', 'Teraz aktívne', 'Aktívny/-a pred 5 min', 'Aktívny/-a pred 3 d.', 'Aktívny/-a pred 1 r.'];
+  assert.deepStrictEqual(await presOf(live), live);
+  assert.deepStrictEqual(await presOf(['Active nowhere', 'En ligne droite', 'Aktivní před obědem', 'Teraz aktívne deti']), ['', '', '', '']);
   assert.strictEqual(presCs.chats[3].presence, '', 'a preview merely starting with the word is not a status');
   assert.strictEqual(presCs.chats[3].name, 'Eve');
-  assert.strictEqual(presCs.chats[4].presence, 'Aktivní před chvílí');
-  assert.strictEqual(presCs.chats[4].name, 'Fay');
-  assert.strictEqual(presCs.chats[5].presence, 'Aktívne pred 5 min');
-  assert.strictEqual(presCs.chats[6].presence, 'Aktívne teraz');
-  // před/pred without a real time expression is text, not a status: the
-  // preview sentence stays the preview, and the group title stays the name
-  // (a bare "před .+" once stripped both, promoting the preview to the name
-  // and breaking name-based lookup).
-  assert.strictEqual(presCs.chats[7].presence, '', 'a preview sentence is not a status');
-  assert.strictEqual(presCs.chats[7].name, 'Iva');
-  assert.strictEqual(presCs.chats[7].preview, 'Aktivní před obědem, potom už ne');
-  assert.strictEqual(presCs.chats[8].presence, '', 'a group title is not a status');
-  assert.strictEqual(presCs.chats[8].name, 'Aktivní před důchodem');
-  assert.strictEqual(presCs.chats[8].preview, 'poslední zpráva');
-  // "an hour ago" is a real time expression too (BlindFB #35)
-  assert.strictEqual(presCs.chats[9].presence, 'Aktivní před hodinou');
-  assert.strictEqual(presCs.chats[9].name, 'Jan');
-  assert.strictEqual(presCs.chats[10].presence, 'Aktívne pred hodinou');
+  // Facebook's current layout (live 2026-11-29): the grid itself does not
+  // scroll, a div INSIDE it does. An upward-only scroller search found
+  // nothing, so the scan read only the rows mounted at first (BlindFB #35:
+  // 23 of 26 chats; 14 on a smaller window).
+  const mkInner = total => {
+    const inner = mk(total, false);
+    const rows = inner.querySelectorAll;
+    inner.querySelectorAll = () => [];
+    return {
+      parentElement: null, scrollHeight: 110, clientHeight: 110, scrollTop: 0,
+      querySelector: () => true,
+      querySelectorAll: s => (s === 'div' ? [inner] : rows()),
+    };
+  };
+  const inner = await run(mkInner(26), 400);
+  assert.strictEqual(inner.chats.length, 26, 'the scroll container inside the grid is scrolled');
+  assert.strictEqual(inner.complete, true);
   console.log('js chats ok');
 })().then(async () => {
   // pageLoading: Facebook's three in-flight markers, and only those
@@ -776,6 +783,17 @@ console.log('js removed-newest ok');
     assert.strictEqual(out.msgs.length, total, 'slow history fetch is awaited, not cut at the first window');
     assert.strictEqual(out.complete, true);
     console.log('js read slow history ok');
+    // BlindFB #35: the log's scroll container sits inside the log now. The
+    // log itself does not scroll; the read must still reach older history.
+    mounted = 27; top = 0;
+    const scrolling = Object.getOwnPropertyDescriptors(log);
+    const box = Object.defineProperties({}, { clientHeight: scrolling.clientHeight, scrollHeight: scrolling.scrollHeight, scrollTop: scrolling.scrollTop });
+    const articles = log.querySelectorAll;
+    const flat = { parentElement: null, clientHeight: 500, scrollHeight: 500, scrollTop: 0, querySelectorAll: s => (s === 'div' ? [box] : articles(s)) };
+    global.document.querySelector = s => (s === '[role=log]' ? flat : null);
+    const deep = await F3.read(1000000);
+    assert.strictEqual(deep.msgs.length, total, 'history behind an inner scroller is read');
+    console.log('js read inner scroller ok');
   }
 
   // BlindFB #35: the same history read on a slower account — the next

@@ -18,7 +18,19 @@
   return {id:idEl?idEl.getAttribute('data-message-id'):'',t,from:mine===true?'me':sender,sender,mine,text,att:[...new Set(att)].join(','),re:re.join('')};
  };
  window.__fb.parseMessage=parseArticle;
- const scroller=log=>{let p=log;while(p&&p!==document.body){if(p.scrollHeight>p.clientHeight+20&&/auto|scroll/.test(getComputedStyle(p).overflowY))return p;p=p.parentElement;}return null;};
+ const scrolls=p=>p.scrollHeight>p.clientHeight+20&&/auto|scroll/.test(getComputedStyle(p).overflowY);
+ // Facebook now keeps the scroll container INSIDE the chat grid and the
+ // message log (live 2026-11-29: grid 110px tall, inner div 1160px of rows),
+ // not around them. An upward-only search found nothing, so the chat scan
+ // never scrolled past the rows mounted at first (14 or 23, by window size)
+ // and a history read never left the first window (27 messages). Ancestors
+ // still win; failing them, the tallest scrollable descendant is the list.
+ const scroller=log=>{
+  let p=log;while(p&&p!==document.body){if(scrolls(p))return p;p=p.parentElement;}
+  let best=null;
+  if(log&&log.querySelectorAll)for(const e of log.querySelectorAll('div'))if(scrolls(e)&&(!best||e.scrollHeight>best.scrollHeight))best=e;
+  return best;
+ };
  window.__fb.scroller=scroller;
  // Scroll a (virtualized) log to its newest rows and wait until its last row stops changing, so the
  // caller never works on rows that were mounted before the jump.
@@ -192,6 +204,9 @@
   // time-budgeted, not iteration-budgeted: a large account must actually be scanned, not truncated early.
   // 60s, not 20s: on a slow account the scan spends most of its time waiting
   // out the settle windows below, and 20s ran out mid-list (BlindFB #35).
+  // A scrolling scan reads ~4 rows a second live, so 60s also lets a
+  // 100-chat ask (chats --active) finish; a name lookup asks twice, 120s,
+  // under the 150s command limit.
   while(Date.now()-t0<60000){
    for(const row of g.querySelectorAll('[role=row]')){
     const a=row.querySelector('a[href*="/t/"]');if(!a)continue;
@@ -201,15 +216,19 @@
     const time=dot>=0?ch[dot+1]||'':'';
     // presence text ("Active now", "Active 5m ago") renders as its own chunk
     // ahead of the title on some rows; it is not part of the chat's name
-    // French forms supposed: "En ligne", "Actif il y a 5 min", "Actif aujourd’hui".
-    // Czech forms: "Aktivní teď", "Aktivní před 5 min", "Aktivní před chvílí",
-    // "Aktivní před hodinou", "Aktivní dnes", "Aktivní včera" — without them a Czech account's rows
-    // never carry a status and `chats --active` answers empty (BlindFB #34).
-    // Slovak alongside, same shape: "Aktívne teraz", "Aktívne pred 5 min".
-    // před/pred count only with a real time expression after them (a number
-    // plus a unit, or chvílí/chvíľou, or hodinou): a chat title or preview
-    // that merely starts "Aktivní před …" is text, never a status.
-    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|En ligne|Acti(f|ve) (maintenant|il y a .+|aujourd[’']hui|hier)|Aktivní (teď|před (\d+\s*(min|h|hod|d)\b.*|chvílí|hodinou)|dnes|včera)|Aktívn\w+ (teraz|pred (\d+\s*(min|h|hod|d)\b.*|chvíľou|hodinou)|dnes|včera))$/i;
+    // The wording comes from Facebook's usePresenceUnifiedStatusText, read
+    // live per language (2026-11-29): "<now>" or "<ago> {time}", where time
+    // is BaseRelativeTimestampUtils' minimized form. Only those two shapes
+    // exist; earlier guesses ("Aktivní teď", "Actif il y a") never occur,
+    // and missing the real Czech "Právě aktivní" made it the chat's NAME on
+    // Czech accounts while Active contacts stayed empty (BlindFB #34/#35).
+    //   en  Active now      | Active {5m,2h,3d,1w,1y} ago
+    //   fr  En ligne        | En ligne il y a {5 min,2 h,3 j,1 sem.,1 an}
+    //   cs  Právě aktivní   | Aktivní před {5 min,2 h,3 d,1 t,1r}
+    //   sk  Teraz aktívne   | Aktívny/-a pred {5 min,2 h,3 d.,1 t.,1 r.}
+    // Anchored to the whole chunk with a real number + unit, so a title or
+    // preview that merely starts with the same words is text, not presence.
+    const PRES=/^(Active (now|\d+\s*[smhdwy] ago)|En ligne( il y a \d+\s*(min|h|j|sem\.|ans?))?|Právě aktivní|Aktivní před \d+\s*(min|h|d|t|r)|Teraz aktívne|Aktívny\/-a pred \d+\s*(min|h|d\.?|t\.?|r\.?))$/i;
     // the presence chunk is the chat's current status: kept as its own field
     // so callers can show it and filter on it, never folded into the name
     const pres=ch.find(c=>PRES.test(c))||'';
