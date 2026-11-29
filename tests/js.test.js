@@ -590,6 +590,59 @@ console.log('js removed-newest ok');
   const slow = await run(mkSlow(40), 400);
   assert.strictEqual(slow.chats.length, 40, 'slow pagination is awaited, not cut at the first page');
   assert.strictEqual(slow.complete, true);
+  // BlindFB #35: the same account, slower still — the fetch lands ~5s
+  // after the bottom is reached, past the old 3.5s settle window, which
+  // proved the list complete at 23 of 26 chats.
+  const mkSlower = total => {
+    let mounted = Math.min(total, 14), top = 0, grown = null;
+    const row = i => ({
+      text: ['Chat ' + i, 'hi', '·', '1h'],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (2000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      get scrollHeight() { return mounted * 100; },
+      clientHeight: 500,
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.min(v, this.scrollHeight - 500);
+        if (top + 500 >= this.scrollHeight - 2 && mounted < total && !grown)
+          grown = setTimeout(() => { mounted = total; grown = null; }, 5000);
+      },
+      querySelector: () => true,
+      querySelectorAll: s => (s.includes('row') || s.includes('a[') ? Array.from({ length: mounted }, (_, i) => row(i)) : []),
+    };
+  };
+  const slower = await run(mkSlower(40), 400);
+  assert.strictEqual(slower.chats.length, 40, 'a fetch landing past the old settle window is still awaited');
+  assert.strictEqual(slower.complete, true);
+  // BlindFB #35, the stall path: the list does not react to scrolling at
+  // all for ~5s (the old ~2.4s stall counter gave up there, mid-list,
+  // with 14 of 40 chats); then it scrolls and mounts normally.
+  const mkStall = total => {
+    let mounted = Math.min(total, 14), top = 0;
+    const t0 = Date.now();
+    const row = i => ({
+      text: ['Chat ' + i, 'hi', '·', '1h'],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (2000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      scrollHeight: total * 100,
+      clientHeight: 500,
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        if (Date.now() - t0 < 5000) return; // frozen: no reaction yet
+        top = Math.min(v, this.scrollHeight - 500);
+        mounted = Math.min(total, mounted + 10);
+      },
+      querySelector: () => true,
+      querySelectorAll: s => (s.includes('row') || s.includes('a[') ? Array.from({ length: mounted }, (_, i) => row(i)) : []),
+    };
+  };
+  const stalled = await run(mkStall(40), 400);
+  assert.strictEqual(stalled.chats.length, 40, 'a list frozen for seconds mid-scan is not given up on');
+  assert.strictEqual(stalled.complete, true);
   // presence: the "Active now" chunk is the chat's status — captured as its
   // own field, never folded into the name; a row without one gets ""
   const mkPres = () => {
@@ -629,6 +682,8 @@ console.log('js removed-newest ok');
       ['Aktívne teraz', 'Hal', 'ahoj', '·', '6m'],
       ['Iva', 'Aktivní před obědem, potom už ne', '·', '2h'],
       ['Aktivní před důchodem', 'poslední zpráva', '·', '3h'],
+      ['Aktivní před hodinou', 'Jan', 'ahoj', '·', '1h'],
+      ['Aktívne pred hodinou', 'Kat', 'cau', '·', '2h'],
     ];
     const row = i => ({
       text: texts[i],
@@ -641,8 +696,8 @@ console.log('js removed-newest ok');
       querySelectorAll: () => texts.map((_, i) => row(i)),
     };
   };
-  const presCs = await run(mkPresCs(), 10);
-  assert.strictEqual(presCs.chats.length, 9);
+  const presCs = await run(mkPresCs(), 20);
+  assert.strictEqual(presCs.chats.length, 11);
   assert.strictEqual(presCs.chats[0].presence, 'Aktivní teď');
   assert.strictEqual(presCs.chats[0].name, 'Bea');
   assert.strictEqual(presCs.chats[1].presence, 'Aktivní před 5 min');
@@ -663,6 +718,10 @@ console.log('js removed-newest ok');
   assert.strictEqual(presCs.chats[8].presence, '', 'a group title is not a status');
   assert.strictEqual(presCs.chats[8].name, 'Aktivní před důchodem');
   assert.strictEqual(presCs.chats[8].preview, 'poslední zpráva');
+  // "an hour ago" is a real time expression too (BlindFB #35)
+  assert.strictEqual(presCs.chats[9].presence, 'Aktivní před hodinou');
+  assert.strictEqual(presCs.chats[9].name, 'Jan');
+  assert.strictEqual(presCs.chats[10].presence, 'Aktívne pred hodinou');
   console.log('js chats ok');
 })().then(async () => {
   // pageLoading: Facebook's three in-flight markers, and only those
@@ -717,6 +776,46 @@ console.log('js removed-newest ok');
     assert.strictEqual(out.msgs.length, total, 'slow history fetch is awaited, not cut at the first window');
     assert.strictEqual(out.complete, true);
     console.log('js read slow history ok');
+  }
+
+  // BlindFB #35: the same history read on a slower account — the next
+  // chunk lands ~6s after the scroll reaches the top, past the old 3.5s
+  // no-growth window, which called 27 messages the whole conversation.
+  {
+    const total = 40;
+    let mounted = 27, top = 0, grown = null;
+    const article = i => ({
+      getAttribute: () => null,
+      closest: () => article._self || null,
+      getBoundingClientRect: () => ({ right: 100, left: 0, width: 100, height: 10 }),
+      querySelector: s => (s.includes('data-message-id') ? { getAttribute: () => 'm' + i } : s.includes('aria-label') ? {} : null),
+      querySelectorAll: s => (s.includes('aria-label') ? [{ getAttribute: () => 'At 4:05 PM, Alice: msg ' + i }] : []),
+    });
+    const mkArticle = i => { const a = article(i); a.closest = () => a; return a; };
+    const log = {
+      parentElement: null,
+      clientHeight: 500,
+      get scrollHeight() { return mounted * 100; },
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.max(0, Math.min(v, this.scrollHeight - 500));
+        if (top === 0 && mounted < total && !grown)
+          grown = setTimeout(() => { mounted = total; grown = null; }, 6000);
+      },
+      querySelectorAll: s => {
+        if (s.includes('progressbar') || s.includes('aria-busy') || s.includes('loading-state')) return [];
+        return Array.from({ length: mounted }, (_, k) => mkArticle(total - mounted + k));
+      },
+    };
+    const F3 = { ...F };
+    global.window = { __fb: F3 };
+    global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: s => (s === '[role=log]' ? log : null) };
+    global.getComputedStyle = () => ({ overflowY: 'auto', visibility: 'visible' });
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    const out = await F3.read(1000000);
+    assert.strictEqual(out.msgs.length, total, 'a history fetch landing past the old window is awaited');
+    assert.strictEqual(out.complete, true);
+    console.log('js read slower history ok');
   }
 
   // BlindFB #33: Czech Messenger names the delete item "Odstranit chat",

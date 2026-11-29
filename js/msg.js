@@ -73,10 +73,12 @@
    // chunk after the scroll reaches the top. Four unchanged rounds (~1s)
    // proved only the first mounted window (27 messages) and called it the
    // whole conversation. Like the chat scan (#32), completeness needs a
-   // sustained 3.5s with no growth AND nothing still loading, while the
-   // scroll stays pinned to the top so the fetch stays asked.
+   // sustained window with no growth AND nothing still loading, while the
+   // scroll stays pinned to the top so the fetch stays asked. The window
+   // was 3.5s; #35 showed a slower account still fetching past it (the
+   // same 27 messages), so it is 8s now.
    let loading=false;try{loading=F.pageLoading(log);}catch(_){}
-   if(!loading&&Date.now()-lastGrow>=3500){complete=true;break;}
+   if(!loading&&Date.now()-lastGrow>=8000){complete=true;break;}
    if(sc)sc.scrollTop=0;else window.scrollTo(0,0);
    await sleep(250);
    await waitFor(labelled,3000,100);
@@ -185,10 +187,12 @@
   if(sc){sc.scrollTop=0;await sleep(400);}
   const atBottom=()=>!sc||sc.scrollTop+sc.clientHeight>=sc.scrollHeight-2;
   const seen=new Map();
-  let stall=0,prevSeen=-1,prevTop=-1,complete=false,bottomSeen=-1,bottomH=-1,bottomSince=0;
+  let stallSince=0,prevSeen=-1,prevTop=-1,complete=false,bottomSeen=-1,bottomH=-1,bottomSince=0;
   const t0=Date.now();
-  // time-budgeted, not iteration-budgeted: a large account must actually be scanned, not truncated early
-  while(Date.now()-t0<20000){
+  // time-budgeted, not iteration-budgeted: a large account must actually be scanned, not truncated early.
+  // 60s, not 20s: on a slow account the scan spends most of its time waiting
+  // out the settle windows below, and 20s ran out mid-list (BlindFB #35).
+  while(Date.now()-t0<60000){
    for(const row of g.querySelectorAll('[role=row]')){
     const a=row.querySelector('a[href*="/t/"]');if(!a)continue;
     const href=a.getAttribute('href');if(seen.has(href))continue;
@@ -199,13 +203,13 @@
     // ahead of the title on some rows; it is not part of the chat's name
     // French forms supposed: "En ligne", "Actif il y a 5 min", "Actif aujourd’hui".
     // Czech forms: "Aktivní teď", "Aktivní před 5 min", "Aktivní před chvílí",
-    // "Aktivní dnes", "Aktivní včera" — without them a Czech account's rows
+    // "Aktivní před hodinou", "Aktivní dnes", "Aktivní včera" — without them a Czech account's rows
     // never carry a status and `chats --active` answers empty (BlindFB #34).
     // Slovak alongside, same shape: "Aktívne teraz", "Aktívne pred 5 min".
     // před/pred count only with a real time expression after them (a number
-    // plus a unit, or chvílí/chvíľou): a chat title or preview that merely
-    // starts "Aktivní před …" is text, never a status.
-    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|En ligne|Acti(f|ve) (maintenant|il y a .+|aujourd[’']hui|hier)|Aktivní (teď|před (\d+\s*(min|h|hod|d)\b.*|chvílí)|dnes|včera)|Aktívn\w+ (teraz|pred (\d+\s*(min|h|hod|d)\b.*|chvíľou)|dnes|včera))$/i;
+    // plus a unit, or chvílí/chvíľou, or hodinou): a chat title or preview
+    // that merely starts "Aktivní před …" is text, never a status.
+    const PRES=/^(Active (now|\d+\s*[smhd]\s*ago|today|yesterday)|En ligne|Acti(f|ve) (maintenant|il y a .+|aujourd[’']hui|hier)|Aktivní (teď|před (\d+\s*(min|h|hod|d)\b.*|chvílí|hodinou)|dnes|včera)|Aktívn\w+ (teraz|pred (\d+\s*(min|h|hod|d)\b.*|chvíľou|hodinou)|dnes|včera))$/i;
     // the presence chunk is the chat's current status: kept as its own field
     // so callers can show it and filter on it, never folded into the name
     const pres=ch.find(c=>PRES.test(c))||'';
@@ -222,17 +226,26 @@
     // mounted page (14 chats, BlindFB #32). Only a bottom that stays
     // unchanged, with no load in flight, for the whole settle window is
     // the real end; re-pin the scroll meanwhile so the fetch stays asked.
+    // The window was 3.5s; #35's account was still fetching past it (23 of
+    // 26 chats), so it is 8s now.
     let loading=false;try{loading=F.pageLoading(sc||g);}catch(_){}
     if(seen.size!==bottomSeen||(sc&&sc.scrollHeight!==bottomH)||loading){bottomSeen=seen.size;bottomH=sc?sc.scrollHeight:-1;bottomSince=Date.now();}
-    else if(Date.now()-bottomSince>=3500){complete=true;break;}
+    else if(Date.now()-bottomSince>=8000){complete=true;break;}
     if(sc)sc.scrollTop=sc.scrollHeight;
     await sleep(400);continue;
    }
    bottomSince=0;
    if(seen.size>=n)break;                 // enough for the caller; completeness stays unproven (false)
-   // stuck = nothing new AND the list did not move: scrolling that still advances is progress, not a stall
+   // stuck = nothing new AND the list did not move AND nothing is loading:
+   // scrolling that still advances is progress, not a stall, and a fetch in
+   // flight is not a stall either — the old counter gave up after ~2.4s
+   // (8 x 300ms) even mid-fetch, truncating slow accounts partway (BlindFB
+   // #35). Only 8s of true standstill short of the bottom gives up, and
+   // still unproven.
    const top=sc?sc.scrollTop:0;
-   if(seen.size===prevSeen&&top===prevTop){if(++stall>=8)break;}else stall=0; // stuck short of the bottom: give up, unproven
+   let loading=false;try{loading=F.pageLoading(sc||g);}catch(_){}
+   if(seen.size===prevSeen&&top===prevTop&&!loading){if(!stallSince)stallSince=Date.now();else if(Date.now()-stallSince>=8000)break;}
+   else stallSince=0;
    prevSeen=seen.size;prevTop=top;
    // step by (less than) a viewport: a virtualized list unmounts rows it was scrolled past
    sc.scrollTop=Math.min(sc.scrollTop+Math.max(sc.clientHeight*0.7,100),sc.scrollHeight);
