@@ -43,6 +43,13 @@ ACT
   group-create <name> --privacy public|private [--hidden] [--dry]   create a group; confirms with the new group's URL, never sends invitations
   group-invite <group> <friend>... [--dry]   invite friends by exact name; reports invited<TAB>count
   group-photos <group> [-n 50]        a group's photos: name, photo URL, description
+  group-videos <group> [-n 100]      a group's videos: title, video URL, uploader
+  group-files <group> [-n 100]       a group's files: name, sharing-post URL, type/date/uploader
+  group-events <group> [-n 100]      a group's events: title, event URL, date/creator
+  group-about <group>                a group's About tab: section, blank, section text
+  profile-photos <who> [-n 100] [--by]   a profile's photos (of them; --by = their own uploads): name, photo URL
+  profile-albums <who> [-n 100]      a profile's photo albums: name, album URL, photo count
+  profile-reels <who> [-n 100]       a profile's reels: name, reel URL, view count
   sell <title> --price N [--condition new|like-new|good|fair] [--category name] [--desc text] [--img file]... [--video file]   create a Marketplace listing; price 0 = free; at least one photo or video, 10 max
   listing-message <listing> <text>   message a Marketplace seller from the listing page
   follow <ref|url|@handle|id>        follow their public posts without a friend request; --undo unfollows, --dry only reports

@@ -248,6 +248,156 @@
   if(!rows.length)return {rows:[],note:'no photos visible'};
   return {rows:rows.map(r=>r.v)};
  };
+ // a group's videos, newest first: the Media > Videos grid. Rows are
+ // [title, video URL, uploader]; the title is the link's own text (the
+ // caption), the uploader only exists inside the URL (/<user>/videos/<id>).
+ F.groupVideos=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/videos/"]'),12000);
+  if(!ok)return {rows:[],note:'no videos visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/videos/"]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const m=h.match(/\/([^/?#]+)\/videos\/(\d+)/);if(!m)continue;
+    const title=clean(a.innerText||a.getAttribute('aria-label')||'');
+    if(!byId.has(m[2]))byId.set(m[2],{name:(title&&!/^video with no available description/i.test(title)?title:`Video ${byId.size+1}`),url:h,info:m[1]});
+   }
+   return [...byId.values()].map(v=>({k:v.url,v:[trunc(v.name,120),v.url,v.info]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no videos visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a group's files: the Files tab is a table (name / type / modified), and
+ // the name links to the post that shared the file, not a download. Rows
+ // are [filename, permalink URL, "type · date · uploader"].
+ F.groupFiles=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/permalink/"]'),12000);
+  if(!ok)return {rows:[],note:'no files visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byUrl=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/permalink/"]')){
+    const name=clean(a.innerText||'');if(!name||!/\.[a-z0-9]{2,5}$/i.test(name))continue;
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const block=a.closest('[role=row]')||a.closest('[role=listitem]')||a.closest('tr')||a.parentElement;
+    const rest=block?clean(vtext(block).join(' ')).replace(name,'').trim():'';
+    if(!byUrl.has(h))byUrl.set(h,{name,url:h,info:rest});
+   }
+   return [...byUrl.values()].map(f=>({k:f.url,v:[trunc(f.name,120),f.url,trunc(f.info,160)]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no files visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a group's events, upcoming first then past: cards linking /events/<id>,
+ // labelled with title, date and who created/shared them. Rows are
+ // [title, event URL, "date · creator"].
+ F.groupEvents=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/events/"]'),12000);
+  if(!ok)return {rows:[],note:'no events visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/events/"]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const m=h.match(/\/events\/(\d+)/);if(!m)continue;
+    const block=a.closest('[role=listitem]')||a.closest('[role=article]')||a.parentElement;
+    const ch=block?clean(vtext(block).join(' ')):'';
+    const title=clean(a.innerText||'')||ch;
+    if(!title)continue;
+    const info=ch.startsWith(title)?ch.slice(title.length).trim():ch;
+    if(!byId.has(m[1]))byId.set(m[1],{name:title,url:'https://www.facebook.com/events/'+m[1]+'/',info});
+   }
+   return [...byId.values()].map(e=>({k:e.url,v:[trunc(e.name,120),e.url,trunc(e.info,160)]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no events visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a group's About tab: descriptive sections, not a feed. Rows are
+ // [section, "", section text] — the same row shape as the other group
+ // lists, so the app shows them the same way.
+ F.groupAbout=async()=>{
+  const m=await waitFor(()=>{const m=main();return m&&m.querySelector('h2')&&m},12000);
+  if(!m)return {err:'group about not found'};
+  await sleep(600);
+  const rows=[];const seenT=new Set();
+  for(const h of m.querySelectorAll('h2')){
+   const title=clean(h.innerText||'');if(!title||seenT.has(title))continue;seenT.add(title);
+   let box=h.parentElement,txt='';
+   for(let up=0;box&&up<3;up++){const t=clean(vtext(box).join(' '));if(t.length>title.length+10){txt=t;break;}box=box.parentElement;}
+   if(txt.startsWith(title))txt=txt.slice(title.length).trim();
+   if(txt)rows.push([trunc(title,60),'',trunc(txt,600)]);
+  }
+  if(!rows.length){const t=clean(vtext(m).join(' '));if(t)rows.push(['About','',trunc(t,1000)]);}
+  return {rows};
+ };
+ // a profile's / page's photos: the Photos tab grid (photo.php?fbid= links,
+ // where the group grid uses /photo/?fbid= — the fbid is the identity in
+ // both). Same row shape and fallbacks as the group photos.
+ F.profilePhotos=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="fbid="]'),12000);
+  if(!ok)return {rows:[],note:'no photos visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="fbid="]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    let id='';try{id=new URL(h).searchParams.get('fbid')||'';}catch(_){}
+    if(!id)continue;
+    const img=a.querySelector('img');
+    const desc=clean(a.getAttribute('aria-label')||a.title||(img&&(img.alt||img.title))||a.innerText||'');
+    const name=desc&&!/^no photo description/i.test(desc)&&!/^view photo \d+$/i.test(desc)?desc:'';
+    if(!byId.has(id))byId.set(id,{name:(name||`Photo ${byId.size+1}`),url:h,info:''});
+   }
+   return [...byId.values()].map(p=>({k:p.url,v:[trunc(p.name,120),p.url,p.info]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no photos visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a profile's albums: tiles linking the album (set=a.<id>), labelled with
+ // the album name and its photo count. Rows are [name, album URL, count].
+ F.profileAlbums=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="set=a."]'),12000);
+  if(!ok)return {rows:[],note:'no albums visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="set=a."]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    let id='';try{id=new URL(h).searchParams.get('set')||'';}catch(_){}
+    if(!id||!id.startsWith('a.'))continue;
+    const ch=vtext(a).map(clean).filter(Boolean);
+    const name=clean(a.getAttribute('aria-label')||'')||ch[0]||'';
+    if(!name)continue;
+    const info=ch.filter(c=>c!==name).join(' · ');
+    if(!byId.has(id))byId.set(id,{name,url:h,info});
+   }
+   return [...byId.values()].map(p=>({k:p.url,v:[trunc(p.name,120),p.url,trunc(p.info,120)]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no albums visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a profile's reels: the Reels tab grid of /reel/<id> tiles. Tiles carry
+ // no title — the only text is a view count — so rows fall back to a
+ // numbered name and keep the count as the info, like the photo grids.
+ F.profileReels=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/reel/"]'),12000);
+  if(!ok)return {rows:[],note:'no reels visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/reel/"]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const m=h.match(/\/reel\/(\d+)/);if(!m)continue;
+    const block=a.closest('[role=listitem]')||a.parentElement;
+    const cnt=block?vtext(block).map(clean).find(c=>/^[\d.,]+\s*[KM]?$/.test(c))||'':'';
+    if(!byId.has(m[1]))byId.set(m[1],{name:`Reel ${byId.size+1}`,url:'https://www.facebook.com/reel/'+m[1]+'/',info:cnt?cnt+' views':''});
+   }
+   return [...byId.values()].map(p=>({k:p.url,v:[p.name,p.url,p.info]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no reels visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
  F.notifs=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
   if(!ok)return {rows:[],note:'no notifications'};

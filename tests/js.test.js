@@ -923,6 +923,96 @@ console.log('js removed-newest ok');
   assert(settled.elapsed < 3000, 'a settled list should exit on the bottom test, not the stall tail: ' + settled.elapsed);
   console.log('js gather loading ok');
 
+  // category scrapers (BlindFB #36): group videos/files/events + profile
+  // photos/albums/reels read their tab grids into [name, url, info] rows.
+  global.NodeFilter = { SHOW_TEXT: 4 };
+  const catAnchor = (href, text, block) => ({
+    href, innerText: text || '',
+    getAttribute: k => (k === 'href' ? href : k === 'aria-label' ? null : null),
+    querySelector: () => null,
+    closest: () => block || null,
+    parentElement: block || null,
+  });
+  const catDoc = (anchors, mainExtra) => {
+    const docEl = { scrollHeight: 400 };
+    const doc = {
+      documentElement: docEl, body: {},
+      createTreeWalker: root => {
+        const nodes = ((root && root.__texts) || []).map(t => ({ nodeValue: t, parentElement: { closest: () => null } }));
+        let i = 0; return { nextNode: () => nodes[i++] || null };
+      },
+      querySelector: sel => {
+        if (sel.includes('progressbar')) return null;
+        if (sel === '[role=main]') return mainExtra || {};
+        for (const key of Object.keys(anchors)) if (sel.includes(key)) return anchors[key][0] || null;
+        return null;
+      },
+      querySelectorAll: sel => {
+        if (sel.includes('progressbar') || sel.includes('aria-busy') || sel.includes('loading-state')) return [];
+        for (const key of Object.keys(anchors)) if (sel.includes(key)) return anchors[key];
+        return [];
+      },
+    };
+    const win = { __fb: F2, scrollY: 0, innerHeight: 500 };
+    win.scrollBy = () => {};
+    return { doc, win };
+  };
+  const runCat = async (anchors, fn, mainExtra) => {
+    const { doc, win } = catDoc(anchors, mainExtra);
+    global.document = doc; global.window = win; global.innerHeight = 500;
+    return fn();
+  };
+  // group videos: title is the link text, uploader comes out of the URL,
+  // a description-less video falls back to a numbered name
+  const gv = await runCat({ '/videos/': [
+    catAnchor('https://www.facebook.com/michael.wilmot.946/videos/1684366869888073/?idorvanity=1845964302314497', 'Who wants a full episode?'),
+    catAnchor('https://www.facebook.com/april.s/videos/2390735365015320/?idorvanity=1845964302314497', 'Video with no available description'),
+    catAnchor('https://www.facebook.com/michael.wilmot.946/videos/1684366869888073/?idorvanity=1845964302314497', 'Who wants a full episode?'),
+  ] }, () => F2.groupVideos(10));
+  assert.deepStrictEqual(gv.rows, [
+    ['Who wants a full episode?', 'https://www.facebook.com/michael.wilmot.946/videos/1684366869888073/?idorvanity=1845964302314497', 'michael.wilmot.946'],
+    ['Video 2', 'https://www.facebook.com/april.s/videos/2390735365015320/?idorvanity=1845964302314497', 'april.s'],
+  ], 'group videos rows: ' + JSON.stringify(gv.rows));
+  // group files: only filename-looking permalink links count; the rest of
+  // the row (type, date, uploader) becomes the info
+  const fileBlock = { __texts: ['2020-CHRISTMAS-FUN-PACK.pdf', 'PDF', 'December 22, 2022', 'April Southerland'] };
+  const gf = await runCat({ '/permalink/': [
+    catAnchor('https://www.facebook.com/groups/aiofanclub/permalink/3402470739997171/', '2020-CHRISTMAS-FUN-PACK.pdf', fileBlock),
+    catAnchor('https://www.facebook.com/groups/aiofanclub/permalink/3402470739997172/', 'A pinned announcement'),
+  ] }, () => F2.groupFiles(10));
+  assert.strictEqual(gf.rows.length, 1, 'group files rows: ' + JSON.stringify(gf.rows));
+  assert.strictEqual(gf.rows[0][0], '2020-CHRISTMAS-FUN-PACK.pdf');
+  assert.match(gf.rows[0][2], /PDF/, 'file info carries the type');
+  assert.match(gf.rows[0][2], /April Southerland/, 'file info carries the uploader');
+  // group events: title from the card, date + creator as info, clean URL
+  const evBlock = { __texts: ['Triple 10 Giveaway Livestream!!!', 'Sun, Nov 15', 'Created by Daniel Roth'] };
+  const ge = await runCat({ '/events/': [
+    catAnchor('https://www.facebook.com/events/4507193409549479/?acontext=%7B%7D', 'Triple 10 Giveaway Livestream!!!', evBlock),
+  ] }, () => F2.groupEvents(10));
+  assert.deepStrictEqual(ge.rows, [['Triple 10 Giveaway Livestream!!!', 'https://www.facebook.com/events/4507193409549479/', 'Sun, Nov 15 Created by Daniel Roth']], 'group events rows: ' + JSON.stringify(ge.rows));
+  // group about: one row per h2 section, section text without the title
+  const aboutBox = { __texts: ['About this group', 'Welcome to the fan club!'] };
+  const aboutMain = { querySelector: sel => (sel === 'h2' ? {} : null), querySelectorAll: sel => (sel === 'h2' ? [{ innerText: 'About this group', parentElement: aboutBox }] : []) };
+  const ga = await runCat({}, () => F2.groupAbout(), aboutMain);
+  assert.deepStrictEqual(ga.rows, [['About this group', '', 'Welcome to the fan club!']], 'group about rows: ' + JSON.stringify(ga.rows));
+  // profile photos: photo.php?fbid= links, generic tiles numbered
+  const pp = await runCat({ 'fbid=': [
+    catAnchor('https://www.facebook.com/photo.php?fbid=10153618179516199&set=t.539880583&type=3', ''),
+    catAnchor('https://www.facebook.com/photo.php?fbid=10156150343230584&set=t.539880583&type=3', ''),
+  ] }, () => F2.profilePhotos(10));
+  assert.deepStrictEqual(pp.rows.map(r => r[0]), ['Photo 1', 'Photo 2'], 'profile photos rows: ' + JSON.stringify(pp.rows));
+  // profile albums: set=a. tiles only, name + count split
+  const albumEl = Object.assign(catAnchor('https://www.facebook.com/media/set/?set=a.123&type=3', ''), { __texts: ['Timeline Photos', '42 photos'] });
+  const pa = await runCat({ 'set=a.': [albumEl] }, () => F2.profileAlbums(10));
+  assert.deepStrictEqual(pa.rows, [['Timeline Photos', 'https://www.facebook.com/media/set/?set=a.123&type=3', '42 photos']], 'profile albums rows: ' + JSON.stringify(pa.rows));
+  // profile reels: numbered names, view count as info
+  const reelBlock = { __texts: ['22'] };
+  const pr = await runCat({ '/reel/': [
+    catAnchor('https://www.facebook.com/reel/305202260360378/?s=fb_shorts_profile', '', reelBlock),
+  ] }, () => F2.profileReels(10));
+  assert.deepStrictEqual(pr.rows, [['Reel 1', 'https://www.facebook.com/reel/305202260360378/', '22 views']], 'profile reels rows: ' + JSON.stringify(pr.rows));
+  console.log('js category scrapers ok');
+
   // searchFriends: the chip reports aria-pressed the moment it is tapped,
   // 1.2 s before the filtered results land. The read must wait for the
   // results themselves; F.search is stubbed to record whether the
