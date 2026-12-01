@@ -697,5 +697,27 @@ console.log('js removed-newest ok');
   const aboutMain = { querySelector: sel => (sel === 'h2' ? {} : null), querySelectorAll: sel => (sel === 'h2' ? aboutHeads : []), heads: aboutHeads };
   const ga = await runCat({}, () => F.groupAbout(), aboutMain);
   assert.strictEqual(JSON.stringify(ga.rows), JSON.stringify([['About this group', '', 'Welcome to the fan club!']]), 'group about rows: ' + JSON.stringify(ga.rows));
+  // dedupe across gather rounds is by video ID, not URL: after a scroll
+  // the same video can come back under a different idorvanity= URL
+  state.anchors = { '/videos/': [catAnchor('https://www.facebook.com/u.ser/videos/999/?idorvanity=111', 'Clip')] };
+  let gvSwapped = false;
+  window.scrollBy = () => { if (!gvSwapped) { gvSwapped = true; state.anchors = { '/videos/': [catAnchor('https://www.facebook.com/u.ser/videos/999/?idorvanity=222', 'Clip')] }; } };
+  const gvDup = await F.groupVideos(10);
+  assert.strictEqual(gvDup.rows.length, 1, 'group videos dedupe by video id: ' + JSON.stringify(gvDup.rows));
+  window.scrollBy = () => {};
+  // a file is known by its row metadata, not its extension: README,
+  // module.c, design.sketch and Budget.numbers all count
+  const gfExt = await runCat({ '/permalink/': [
+    catAnchor('https://www.facebook.com/groups/g/permalink/1/', 'README', { __texts: ['README', 'Text', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/2/', 'module.c', { __texts: ['module.c', 'C source', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/3/', 'design.sketch', { __texts: ['design.sketch', 'Sketch', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/4/', 'Budget.numbers', { __texts: ['Budget.numbers', 'Numbers', 'Jan 3, 2025', 'April'] }),
+  ] }, () => F.groupFiles(10));
+  assert.strictEqual(JSON.stringify(gfExt.rows.map(r => r[0])), JSON.stringify(['README', 'module.c', 'design.sketch', 'Budget.numbers']), 'group files names: ' + JSON.stringify(gfExt.rows));
+  // an About section body counts however short it is
+  const shortHeads = [{ innerText: 'Privacy', parentElement: { __texts: ['Privacy', 'Public'] } }];
+  const shortMain = { querySelector: sel => (sel === 'h2' ? {} : null), querySelectorAll: sel => (sel === 'h2' ? shortHeads : []), heads: shortHeads };
+  const gaShort = await runCat({}, () => F.groupAbout(), shortMain);
+  assert.strictEqual(JSON.stringify(gaShort.rows), JSON.stringify([['Privacy', '', 'Public']]), 'group about short section: ' + JSON.stringify(gaShort.rows));
   console.log('js group category scrapers ok');
 })().catch(e => { console.error(e); process.exit(1); });
