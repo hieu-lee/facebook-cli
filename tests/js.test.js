@@ -630,4 +630,31 @@ console.log('js removed-newest ok');
     ['/fixture-page', null],
   ]) assert.strictEqual(kindOf(href), kind, href);
   console.log('js search kinds ok');
+  // pokes: incoming rows carry their profile link and poke text, the
+  // suggested rows are name-only; poke finds a row by path or by name.
+  (async () => {
+    const link = { href: 'https://www.facebook.com/danielle.foulds/', innerText: 'Danielle Cools', getAttribute: k => (k === 'href' ? 'https://www.facebook.com/danielle.foulds/' : null) };
+    const inRow = { innerText: 'Danielle Cools\npoked you 8 times in a row! March 21\nPoke back', querySelector: sel => (sel.includes('a[href]') ? link : null), parentElement: { innerText: 'page text '.repeat(40) } };
+    const inBtn = { innerText: 'Poke back', parentElement: inRow, click: () => { inRow.innerText = 'Danielle Cools\nYou poked Danielle! March 21\nPoke'; } };
+    const sgRow = { innerText: 'Wendy Bracey\nPoke', querySelector: () => null, parentElement: { innerText: 'page text '.repeat(40) } };
+    const sgBtn = { innerText: 'Poke', parentElement: sgRow, click: () => { sgRow.innerText = 'Wendy Bracey\nPoked'; } };
+    const buttons = [inBtn, sgBtn];
+    const doc = { querySelectorAll: sel => (sel.includes('button') ? buttons : []), querySelector: () => null, contains: () => true };
+    const ctx = vm.createContext({ window: { scrollBy: () => {} }, document: doc, location: { href: 'https://www.facebook.com/pokes' }, URL, setTimeout, Date, innerHeight: 800, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) });
+    vm.runInContext(src, ctx);
+    const G = ctx.window.__fb;
+    Object.assign(G, { sleep: async () => {}, waitFor: async f => { for (let i = 0; i < 50; i++) { const v = f(); if (v) return v; await new Promise(r => setTimeout(r, 5)); } return false; } });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx);
+    const pk = JSON.parse(JSON.stringify(await G.pokes(10)));
+    assert.deepStrictEqual(pk.rows, [
+      ['Danielle Cools', 'https://www.facebook.com/danielle.foulds/', 'poked you 8 times in a row! March 21', 'back'],
+      ['Wendy Bracey', '', 'Suggested poke', 'poke'],
+    ], 'pokes rows: ' + JSON.stringify(pk.rows));
+    assert.strictEqual(G.pokePeek('https://www.facebook.com/danielle.foulds/').via, 'Poke back');
+    assert.strictEqual(G.pokePeek('Wendy Bracey').via, 'Poke');
+    assert.strictEqual(G.pokePeek('Nobody Here').err, 'no poke row for Nobody Here');
+    const poked = await G.poke('https://www.facebook.com/danielle.foulds/');
+    assert.strictEqual(poked.poked, 'Danielle Cools', 'poke: ' + JSON.stringify(poked));
+    console.log('js pokes ok');
+  })().catch(e => { console.error(e); process.exit(1); });
 })();

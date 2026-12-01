@@ -255,6 +255,87 @@
   await sleep(300);scan();
   return {rows:[...acc].slice(0,n).map(([p,m])=>[m.name,{r:'u',v:p},trunc(m.info.join(' · '),120)])};
  };
+ // the pokes page (facebook.com/pokes): an incoming list (people who
+ // poked you, each row with a profile link, a "poked you ..." line and a
+ // Poke back button) over a Suggested Pokes list (name + Poke button, no
+ // link). Rows are [name, profile URL, detail, action] with action
+ // "back" or "poke"; suggested rows have no URL.
+ F.pokeRow=(btn,needLink)=>{
+  const btnText=clean(btn.innerText||'');
+  let el=btn;
+  for(let up=0;el&&up<8;up++){
+   el=el.parentElement;if(!el)break;
+   const t=clean(el.innerText||'');
+   if(t.length>160)return null;
+   if(t.length<=btnText.length+1)continue;
+   if(needLink&&!el.querySelector('a[href]'))continue;
+   return el;
+  }
+  return null;
+ };
+ F.pokeRows=()=>{
+  const out=new Map();
+  for(const b of document.querySelectorAll('button')){
+   const label=clean(b.innerText||'');
+   const back=/^poke back$/i.test(label),sug=/^poke$/i.test(label);
+   if(!back&&!sug)continue;
+   const row=F.pokeRow(b,back);if(!row)continue;
+   const text=clean(row.innerText||'').replace(/\n+/g,' ');
+   if(back){
+    const a=row.querySelector('a[href]');if(!a)continue;
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const name=clean(a.innerText||'');if(!name)continue;
+    const info=text.replace(name,'').replace(/\s*poke back$/i,'').replace(/^profile photo\s*/i,'').trim();
+    out.set('in:'+h,[name,h,info,'back']);
+   }else{
+    const name=text.replace(/^profile photo\s*/i,'').replace(/\s*poke$/i,'').trim();
+    if(!name||name.length>60)continue;
+    out.set('sg:'+name.toLowerCase(),[name,'','Suggested poke','poke']);
+   }
+  }
+  return out;
+ };
+ F.pokes=async(n)=>{
+  const ok=await waitFor(()=>[...document.querySelectorAll('button')].some(b=>/^poke( back)?$/i.test(clean(b.innerText||''))),12000);
+  if(!ok)return {rows:[],note:'no pokes'};
+  await sleep(600);
+  const rows=await gather(n,()=>[...F.pokeRows().entries()].map(([k,v])=>({k,v})),Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no pokes'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // find one poke row for a person: by profile path when the spec is a
+ // URL or path, else by exact name. Returns {name, via} or {err}.
+ F.pokeFind=(who)=>{
+  const w=String(who||'').trim();if(!w)return {err:'no person given'};
+  const byPath=w.replace(/^https?:\/\/(www\.)?facebook\.com/,'').replace(/[?#].*$/,'').replace(/\/$/,'');
+  const cands=[];
+  for(const b of document.querySelectorAll('button')){
+   const label=clean(b.innerText||'');
+   if(!/^(poke back|poke)$/i.test(label))continue;
+   const row=F.pokeRow(b,label==='Poke back');if(!row)continue;
+   const a=row.querySelector('a[href]');
+   let path='';
+   if(a){try{path=new URL(abs(a.href||a.getAttribute('href')||''),location.href).pathname.replace(/\/$/,'');}catch(_){}}
+   const name=a?clean(a.innerText||''):clean(row.innerText||'').replace(/\n+/g,' ').replace(/^profile photo\s*/i,'').replace(/\s*poke$/i,'').trim();
+   if(name)cands.push({b,name,path,via:label,row});
+  }
+  let m=byPath?cands.filter(c=>c.path&&c.path===byPath):[];
+  if(!m.length)m=cands.filter(c=>c.name.toLowerCase()===w.toLowerCase());
+  if(!m.length)return {err:'no poke row for '+w};
+  if(m.length>1)return {err:'several poke rows match '+w};
+  return m[0];
+ };
+ // serializable view of pokeFind for --dry: who would be poked
+ F.pokePeek=(who)=>{const h=F.pokeFind(who);return h.err?{err:h.err}:{name:h.name,via:h.via};};
+ F.poke=async(who)=>{
+  const hit=F.pokeFind(who);
+  if(hit.err)return {err:hit.err};
+  const before=clean(hit.row.innerText||'');
+  hit.b.click();
+  const changed=await waitFor(()=>!document.contains(hit.b)||clean(hit.row.innerText||'')!==before,6000);
+  if(!changed)return {err:'the poke did not register for '+hit.name};
+  return {poked:hit.name,via:hit.via};
+ };
  F.notifs=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
   if(!ok)return {rows:[],note:'no notifications'};

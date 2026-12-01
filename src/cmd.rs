@@ -11,6 +11,15 @@ fn command_limit(argv: &[String], base: u64) -> u64 {
         // login waits for a human (Allow click, checkbox, 2FA): it has its own, longer limits
         Some("login") => 1200,
         Some("unlock") => base.saturating_add(UNLOCK_EXTRA_SECS),
+        Some("pokes") => {
+            // the pokes gather budget is 120 ms per row asked, 25 s to 120 s
+            let n = argv
+                .iter()
+                .rposition(|a| a == "-n")
+                .and_then(|i| argv.get(i + 1)?.parse::<u64>().ok())
+                .unwrap_or(100);
+            base.saturating_add((n.saturating_mul(120).clamp(25_000, 120_000) - 25_000) / 1000)
+        }
         Some("send" | "reply") => {
             // every attachment is uploaded and confirmed on its own (up to 120s each)
             let files = argv
@@ -90,6 +99,8 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "stories" => crate::media::stories(d, &argv[1..], _cwd, out).await,
         "photos" => crate::media::photos(d, &argv[1..], _cwd, out).await,
         "notifs" => crate::ops::notifs(d, &argv[1..], out).await,
+        "pokes" => crate::pokes::pokes(d, &argv[1..], out).await,
+        "poke" => crate::pokes::poke(d, &argv[1..], out).await,
         "view" => crate::ops::view(d, &argv[1..], out).await,
         "post" => crate::act::post(d, &argv[1..], _cwd, out).await,
         "delete" => crate::act::delete(d, &argv[1..], out).await,
