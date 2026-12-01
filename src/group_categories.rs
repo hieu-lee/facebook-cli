@@ -13,6 +13,16 @@ use crate::ops::parse;
 use serde_json::Value;
 use std::sync::Arc;
 
+/// One TSV record: cells flattened the way the existing row output does
+/// it (ops.rs `cell`), so a caption or About text with line breaks stays
+/// on its own record's line instead of splitting the record.
+pub(crate) fn tsv(cells: &[String]) -> String {
+    cells
+        .iter()
+        .map(|c| c.replace(['\t', '\n'], " "))
+        .collect::<Vec<_>>()
+        .join("\t")
+}
 async fn category_rows(
     d: &Daemon,
     out: &Out,
@@ -63,7 +73,7 @@ async fn category_rows(
                     })
                     .unwrap_or_default();
                 if f.len() >= 2 {
-                    out.line(f.join("\t"));
+                    out.line(tsv(&f));
                     printed = true;
                 }
             }
@@ -96,4 +106,22 @@ pub async fn group_events(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 
 pub async fn group_about(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     category_rows(d, out, args, "/about/", "groupAbout", false, "no about text visible").await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tsv;
+
+    #[test]
+    fn tsv_flattens_breaks_and_tabs() {
+        let cells = vec![
+            "Line one\nLine two".to_string(),
+            "https://www.facebook.com/x".to_string(),
+            "a\tb".to_string(),
+        ];
+        assert_eq!(
+            tsv(&cells),
+            "Line one Line two\thttps://www.facebook.com/x\ta b"
+        );
+    }
 }

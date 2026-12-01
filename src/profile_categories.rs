@@ -16,9 +16,16 @@ use std::sync::Arc;
 /// profile.php?id= form takes the equivalent sk= parameter.
 fn tab_url(path: &str, vanity: &str, sk: &str) -> String {
     if let Some(id) = path.strip_prefix("/profile.php?id=") {
-        let id = id.split('&').next().unwrap_or(id);
+        let id = id.split(['&', '?', '#']).next().unwrap_or(id);
         format!("https://www.facebook.com/profile.php?id={id}&sk={sk}")
     } else {
+        // the resolved path can carry a query or fragment and a trailing
+        // slash; the tab segment must land on the bare vanity path
+        let path = path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches('/');
         format!("https://www.facebook.com{path}/{vanity}")
     }
 }
@@ -59,7 +66,7 @@ async fn category_rows(
                     })
                     .unwrap_or_default();
                 if f.len() >= 2 {
-                    out.line(f.join("\t"));
+                    out.line(crate::group_categories::tsv(&f));
                     printed = true;
                 }
             }
@@ -113,6 +120,14 @@ mod tests {
         assert_eq!(
             tab_url("/profile.php?id=123&ref=x", "reels_tab", "reels"),
             "https://www.facebook.com/profile.php?id=123&sk=reels"
+        );
+        assert_eq!(
+            tab_url("/serrebi?ref=x#top", "photos", "photos_of"),
+            "https://www.facebook.com/serrebi/photos"
+        );
+        assert_eq!(
+            tab_url("/serrebi/", "photos", "photos_of"),
+            "https://www.facebook.com/serrebi/photos"
         );
     }
 }

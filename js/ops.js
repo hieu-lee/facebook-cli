@@ -237,13 +237,18 @@
     let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
     const url=new URL(h);const id=url.searchParams.get('fbid');if(!id)continue;
     const img=a.querySelector('img');
-    const desc=clean(a.getAttribute('aria-label')||a.title||(img&&(img.alt||img.title))||a.innerText||'');
+    const descRaw=clean(a.getAttribute('aria-label')||a.title||(img&&(img.alt||img.title))||a.innerText||'');
     const block=a.closest('[role=listitem]')||a.closest('[role=article]')||a.parentElement;
-    const blockText=block&&block!==a?clean(vtext(block).join(' ')):'';
-    const name=desc&&!/^no photo description/i.test(desc)?desc:(blockText&&!/^no photo description/i.test(blockText)?blockText:'Photo');
-    if(!byId.has(id))byId.set(id,{name:(/^(Photo|Foto|Фото)$/i.test(name)?`Photo ${byId.size+1}`:name),url:h,info:''});
+    const blockRaw=block&&block!==a?clean(vtext(block).join(' ')):'';
+    const desc=descRaw&&!/^no photo description/i.test(descRaw)?descRaw:'';
+    const blockText=blockRaw&&!/^no photo description/i.test(blockRaw)?blockRaw:'';
+    const name=desc||blockText||'Photo';
+    // the description column carries whichever label text the name did
+    // not use; it is empty only when the page offered just one
+    const info=desc&&desc!==name?desc:(blockText&&blockText!==name?blockText:'');
+    if(!byId.has(id))byId.set(id,{id,name:(/^(Photo|Foto|Фото)$/i.test(name)?`Photo ${byId.size+1}`:name),url:h,info});
    }
-   return [...byId.values()].map(p=>({k:p.url,v:[trunc(p.name,120),p.url,p.info]}));
+   return [...byId.values()].map(p=>({k:p.id,v:[trunc(p.name,120),p.url,trunc(p.info,200)]}));
   },Math.min(120000,Math.max(25000,n*120)));
   if(!rows.length)return {rows:[],note:'no photos visible'};
   return {rows:rows.map(r=>r.v)};
@@ -261,9 +266,9 @@
     let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
     const m=h.match(/\/([^/?#]+)\/videos\/(\d+)/);if(!m)continue;
     const title=clean(a.innerText||a.getAttribute('aria-label')||'');
-    if(!byId.has(m[2]))byId.set(m[2],{name:(title&&!/^video with no available description/i.test(title)?title:`Video ${byId.size+1}`),url:h,info:m[1]});
+    if(!byId.has(m[2]))byId.set(m[2],{id:m[2],name:(title&&!/^video with no available description/i.test(title)?title:`Video ${byId.size+1}`),url:h,info:m[1]});
    }
-   return [...byId.values()].map(v=>({k:v.url,v:[trunc(v.name,120),v.url,v.info]}));
+   return [...byId.values()].map(v=>({k:v.id,v:[trunc(v.name,120),v.url,v.info]}));
   },Math.min(120000,Math.max(25000,n*120)));
   if(!rows.length)return {rows:[],note:'no videos visible'};
   return {rows:rows.map(r=>r.v)};
@@ -278,10 +283,14 @@
   const rows=await gather(n,()=>{
    const byUrl=new Map();
    for(const a of document.querySelectorAll('[role=main] a[href*="/permalink/"]')){
-    const name=clean(a.innerText||'');if(!name||!/\.[a-z0-9]{2,5}$/i.test(name))continue;
+    const name=clean(a.innerText||'');if(!name)continue;
     let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
     const block=a.closest('[role=row]')||a.closest('[role=listitem]')||a.closest('tr')||a.parentElement;
     const rest=block?clean(vtext(block).join(' ')).replace(name,'').trim():'';
+    // a file row is known by the table metadata beside the name (type /
+    // date / uploader), not by the filename's shape: README, module.c
+    // and design.sketch are files too
+    if(!rest)continue;
     if(!byUrl.has(h))byUrl.set(h,{name,url:h,info:rest});
    }
    return [...byUrl.values()].map(f=>({k:f.url,v:[trunc(f.name,120),f.url,trunc(f.info,160)]}));
@@ -324,7 +333,7 @@
   for(const h of m.querySelectorAll('h2')){
    const title=clean(h.innerText||'');if(!title||seenT.has(title))continue;seenT.add(title);
    let box=h.parentElement,txt='';
-   for(let up=0;box&&up<3;up++){const t=clean(vtext(box).join(' '));if(t.length>title.length+10){txt=t;break;}box=box.parentElement;}
+   for(let up=0;box&&up<3;up++){const t=clean(vtext(box).join(' '));if(t.length>title.length){txt=t;break;}box=box.parentElement;}
    if(txt.startsWith(title))txt=txt.slice(title.length).trim();
    if(txt)rows.push([trunc(title,60),'',trunc(txt,600)]);
   }
@@ -347,9 +356,9 @@
     const img=a.querySelector('img');
     const desc=clean(a.getAttribute('aria-label')||a.title||(img&&(img.alt||img.title))||a.innerText||'');
     const name=desc&&!/^no photo description/i.test(desc)&&!/^view photo \d+$/i.test(desc)?desc:'';
-    if(!byId.has(id))byId.set(id,{name:(name||`Photo ${byId.size+1}`),url:h,info:''});
+    if(!byId.has(id))byId.set(id,{id,name:(name||`Photo ${byId.size+1}`),url:h,info:''});
    }
-   return [...byId.values()].map(p=>({k:p.url,v:[trunc(p.name,120),p.url,p.info]}));
+   return [...byId.values()].map(p=>({k:p.id,v:[trunc(p.name,120),p.url,p.info]}));
   },Math.min(120000,Math.max(25000,n*120)));
   if(!rows.length)return {rows:[],note:'no photos visible'};
   return {rows:rows.map(r=>r.v)};
@@ -370,9 +379,9 @@
     const name=clean(a.getAttribute('aria-label')||'')||ch[0]||'';
     if(!name)continue;
     const info=ch.filter(c=>c!==name).join(' · ');
-    if(!byId.has(id))byId.set(id,{name,url:h,info});
+    if(!byId.has(id))byId.set(id,{id,name,url:h,info});
    }
-   return [...byId.values()].map(p=>({k:p.url,v:[trunc(p.name,120),p.url,trunc(p.info,120)]}));
+   return [...byId.values()].map(p=>({k:p.id,v:[trunc(p.name,120),p.url,trunc(p.info,120)]}));
   },Math.min(120000,Math.max(25000,n*120)));
   if(!rows.length)return {rows:[],note:'no albums visible'};
   return {rows:rows.map(r=>r.v)};

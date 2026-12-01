@@ -1011,6 +1011,66 @@ console.log('js removed-newest ok');
     catAnchor('https://www.facebook.com/reel/305202260360378/?s=fb_shorts_profile', '', reelBlock),
   ] }, () => F2.profileReels(10));
   assert.deepStrictEqual(pr.rows, [['Reel 1', 'https://www.facebook.com/reel/305202260360378/', '22 views']], 'profile reels rows: ' + JSON.stringify(pr.rows));
+  // group photos: the description column carries the label text the
+  // name did not use, instead of being hard-coded empty
+  const photoAnchor = (href, label, block) => ({
+    href, innerText: '',
+    getAttribute: k => (k === 'href' ? href : k === 'aria-label' ? (label || null) : null),
+    querySelector: () => null,
+    closest: () => block || null,
+    parentElement: block || null,
+  });
+  const gp = await runCat({ '/photo/?fbid=': [
+    photoAnchor('https://www.facebook.com/photo/?fbid=111&set=gm.9', 'Sunset over the bay', { __texts: ['Sunset over the bay', 'June 2024'] }),
+    photoAnchor('https://www.facebook.com/photo/?fbid=112&set=gm.9', 'No photo description available.', null),
+  ] }, () => F2.groupPhotos(10));
+  assert.deepStrictEqual(gp.rows, [
+    ['Sunset over the bay', 'https://www.facebook.com/photo/?fbid=111&set=gm.9', 'Sunset over the bay June 2024'],
+    ['Photo 2', 'https://www.facebook.com/photo/?fbid=112&set=gm.9', ''],
+  ], 'group photos rows: ' + JSON.stringify(gp.rows));
+  // dedupe across gather rounds is by ID, not URL: after a scroll the
+  // same item can come back under a different set= / idorvanity= URL and
+  // must not be listed twice
+  const dedupeCase = async (key, first, second, fn) => {
+    const anchors = { [key]: first };
+    const made = catDoc(anchors);
+    let swapped = false;
+    made.win.scrollBy = () => { if (!swapped) { swapped = true; anchors[key] = second; } };
+    global.document = made.doc; global.window = made.win; global.innerHeight = 500;
+    return fn();
+  };
+  const gpDup = await dedupeCase('/photo/?fbid=',
+    [photoAnchor('https://www.facebook.com/photo/?fbid=222&set=a.1', 'Harbour', null)],
+    [photoAnchor('https://www.facebook.com/photo/?fbid=222&set=a.2', 'Harbour', null)],
+    () => F2.groupPhotos(10));
+  assert.strictEqual(gpDup.rows.length, 1, 'group photos dedupe by fbid: ' + JSON.stringify(gpDup.rows));
+  const gvDup = await dedupeCase('/videos/',
+    [catAnchor('https://www.facebook.com/u.ser/videos/999/?idorvanity=111', 'Clip')],
+    [catAnchor('https://www.facebook.com/u.ser/videos/999/?idorvanity=222', 'Clip')],
+    () => F2.groupVideos(10));
+  assert.strictEqual(gvDup.rows.length, 1, 'group videos dedupe by video id: ' + JSON.stringify(gvDup.rows));
+  const ppDup = await dedupeCase('fbid=',
+    [catAnchor('https://www.facebook.com/photo.php?fbid=333&set=t.1&type=3', '')],
+    [catAnchor('https://www.facebook.com/photo.php?fbid=333&set=p.2&type=3', '')],
+    () => F2.profilePhotos(10));
+  assert.strictEqual(ppDup.rows.length, 1, 'profile photos dedupe by fbid: ' + JSON.stringify(ppDup.rows));
+  const albumDup1 = Object.assign(catAnchor('https://www.facebook.com/media/set/?set=a.123&type=3', ''), { __texts: ['Timeline Photos', '42 photos'] });
+  const albumDup2 = Object.assign(catAnchor('https://www.facebook.com/media/set/?set=a.123', ''), { __texts: ['Timeline Photos', '42 photos'] });
+  const paDup = await dedupeCase('set=a.', [albumDup1], [albumDup2], () => F2.profileAlbums(10));
+  assert.strictEqual(paDup.rows.length, 1, 'profile albums dedupe by album id: ' + JSON.stringify(paDup.rows));
+  // group files: a file is known by its row metadata, not by its name's
+  // extension — README, module.c, design.sketch and Budget.numbers count
+  const gfExt = await runCat({ '/permalink/': [
+    catAnchor('https://www.facebook.com/groups/g/permalink/1/', 'README', { __texts: ['README', 'Text', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/2/', 'module.c', { __texts: ['module.c', 'C source', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/3/', 'design.sketch', { __texts: ['design.sketch', 'Sketch', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/4/', 'Budget.numbers', { __texts: ['Budget.numbers', 'Numbers', 'Jan 3, 2025', 'April'] }),
+  ] }, () => F2.groupFiles(10));
+  assert.deepStrictEqual(gfExt.rows.map(r => r[0]), ['README', 'module.c', 'design.sketch', 'Budget.numbers'], 'group files names: ' + JSON.stringify(gfExt.rows));
+  // group about: a section body counts however short it is
+  const aboutShort = { querySelector: sel => (sel === 'h2' ? {} : null), querySelectorAll: sel => (sel === 'h2' ? [{ innerText: 'Privacy', parentElement: { __texts: ['Privacy', 'Public'] } }] : []) };
+  const gaShort = await runCat({}, () => F2.groupAbout(), aboutShort);
+  assert.deepStrictEqual(gaShort.rows, [['Privacy', '', 'Public']], 'group about short section: ' + JSON.stringify(gaShort.rows));
   console.log('js category scrapers ok');
 
   // searchFriends: the chip reports aria-pressed the moment it is tapped,
