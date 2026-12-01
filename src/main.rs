@@ -20,6 +20,7 @@ mod refs;
 mod session;
 mod stories;
 mod media;
+mod profile_categories;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();

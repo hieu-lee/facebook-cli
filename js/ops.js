@@ -255,6 +255,73 @@
   await sleep(300);scan();
   return {rows:[...acc].slice(0,n).map(([p,m])=>[m.name,{r:'u',v:p},trunc(m.info.join(' · '),120)])};
  };
+ // a profile's / page's photos: the Photos tab grid (photo.php?fbid= links,
+ // where the group grid uses /photo/?fbid= — the fbid is the identity in
+ // both). Same row shape and fallbacks as the group photos.
+ F.profilePhotos=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="fbid="]'),12000);
+  if(!ok)return {rows:[],note:'no photos visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="fbid="]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    let id='';try{id=new URL(h).searchParams.get('fbid')||'';}catch(_){}
+    if(!id)continue;
+    const img=a.querySelector('img');
+    const desc=clean(a.getAttribute('aria-label')||a.title||(img&&(img.alt||img.title))||a.innerText||'');
+    const name=desc&&!/^no photo description/i.test(desc)&&!/^view photo \d+$/i.test(desc)?desc:'';
+    if(!byId.has(id))byId.set(id,{id,name:(name||`Photo ${byId.size+1}`),url:h,info:''});
+   }
+   return [...byId.values()].map(p=>({k:p.id,v:[trunc(p.name,120),p.url,p.info]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no photos visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a profile's albums: tiles linking the album (set=a.<id>), labelled with
+ // the album name and its photo count. Rows are [name, album URL, count].
+ F.profileAlbums=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="set=a."]'),12000);
+  if(!ok)return {rows:[],note:'no albums visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="set=a."]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    let id='';try{id=new URL(h).searchParams.get('set')||'';}catch(_){}
+    if(!id||!id.startsWith('a.'))continue;
+    const ch=vtext(a).map(clean).filter(Boolean);
+    const name=clean(a.getAttribute('aria-label')||'')||ch[0]||'';
+    if(!name)continue;
+    const info=ch.filter(c=>c!==name).join(' · ');
+    if(!byId.has(id))byId.set(id,{id,name,url:h,info});
+   }
+   return [...byId.values()].map(p=>({k:p.id,v:[trunc(p.name,120),p.url,trunc(p.info,120)]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no albums visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a profile's reels: the Reels tab grid of /reel/<id> tiles. Tiles carry
+ // no title — the only text is a view count — so rows fall back to a
+ // numbered name and keep the count as the info, like the photo grids.
+ F.profileReels=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/reel/"]'),12000);
+  if(!ok)return {rows:[],note:'no reels visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/reel/"]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const m=h.match(/\/reel\/(\d+)/);if(!m)continue;
+    const block=a.closest('[role=listitem]')||a.parentElement;
+    const cnt=block?vtext(block).map(clean).find(c=>/^[\d.,]+\s*[KM]?$/.test(c))||'':'';
+    if(!byId.has(m[1]))byId.set(m[1],{name:`Reel ${byId.size+1}`,url:'https://www.facebook.com/reel/'+m[1]+'/',info:cnt?cnt+' views':''});
+   }
+   return [...byId.values()].map(p=>({k:p.url,v:[p.name,p.url,p.info]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no reels visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
  F.notifs=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
   if(!ok)return {rows:[],note:'no notifications'};

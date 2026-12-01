@@ -631,3 +631,69 @@ console.log('js removed-newest ok');
   ]) assert.strictEqual(kindOf(href), kind, href);
   console.log('js search kinds ok');
 })();
+
+// profile category scrapers (BlindFB #36): photos / albums / reels tab
+// grids as [name, url, info] rows. Own vm context, like the blocks above.
+(async () => {
+  const vm = require('vm');
+  const state = { anchors: {} };
+  const document = {
+    documentElement: { scrollHeight: 400 }, body: {},
+    createTreeWalker: root => {
+      const nodes = ((root && root.__texts) || []).map(x => ({ nodeValue: x, parentElement: { closest: () => null } }));
+      let i = 0; return { nextNode: () => nodes[i++] || null };
+    },
+    querySelector: sel => {
+      if (sel.includes('progressbar')) return null;
+      for (const key of Object.keys(state.anchors)) if (sel.includes(key)) return state.anchors[key][0] || null;
+      return null;
+    },
+    querySelectorAll: sel => {
+      if (sel.includes('progressbar') || sel.includes('aria-busy') || sel.includes('loading-state')) return [];
+      for (const key of Object.keys(state.anchors)) if (sel.includes(key)) return state.anchors[key];
+      return [];
+    },
+  };
+  const window = { scrollY: 0, innerHeight: 500, scrollBy: () => {} };
+  const ctx = vm.createContext({ window, document, location: { href: 'https://www.facebook.com/' }, URL, setTimeout, NodeFilter: { SHOW_TEXT: 4 }, innerHeight: 500 });
+  vm.runInContext(src, ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx);
+  const F = window.__fb;
+  const catAnchor = (href, text, block) => ({
+    href, innerText: text || '',
+    getAttribute: k => (k === 'href' ? href : null),
+    querySelector: () => null,
+    closest: () => block || null,
+    parentElement: block || null,
+  });
+  const runCat = async (anchors, fn) => { state.anchors = anchors; return fn(); };
+  const pp = await runCat({ 'fbid=': [
+    catAnchor('https://www.facebook.com/photo.php?fbid=10153618179516199&set=t.539880583&type=3', ''),
+    catAnchor('https://www.facebook.com/photo.php?fbid=10156150343230584&set=t.539880583&type=3', ''),
+  ] }, () => F.profilePhotos(10));
+  assert.strictEqual(JSON.stringify(pp.rows.map(r => r[0])), JSON.stringify(['Photo 1', 'Photo 2']), 'profile photos rows: ' + JSON.stringify(pp.rows));
+  const albumEl = Object.assign(catAnchor('https://www.facebook.com/media/set/?set=a.123&type=3', ''), { __texts: ['Timeline Photos', '42 photos'] });
+  const pa = await runCat({ 'set=a.': [albumEl] }, () => F.profileAlbums(10));
+  assert.strictEqual(JSON.stringify(pa.rows), JSON.stringify([['Timeline Photos', 'https://www.facebook.com/media/set/?set=a.123&type=3', '42 photos']]), 'profile albums rows: ' + JSON.stringify(pa.rows));
+  const reelBlock = { __texts: ['22'] };
+  const pr = await runCat({ '/reel/': [
+    catAnchor('https://www.facebook.com/reel/305202260360378/?s=fb_shorts_profile', '', reelBlock),
+  ] }, () => F.profileReels(10));
+  assert.strictEqual(JSON.stringify(pr.rows), JSON.stringify([['Reel 1', 'https://www.facebook.com/reel/305202260360378/', '22 views']]), 'profile reels rows: ' + JSON.stringify(pr.rows));
+  // dedupe across gather rounds is by ID, not URL: after a scroll the
+  // same photo / album can come back under a different URL
+  state.anchors = { 'fbid=': [catAnchor('https://www.facebook.com/photo.php?fbid=333&set=t.1&type=3', '')] };
+  let ppSwapped = false;
+  window.scrollBy = () => { if (!ppSwapped) { ppSwapped = true; state.anchors = { 'fbid=': [catAnchor('https://www.facebook.com/photo.php?fbid=333&set=p.2&type=3', '')] }; } };
+  const ppDup = await F.profilePhotos(10);
+  assert.strictEqual(ppDup.rows.length, 1, 'profile photos dedupe by fbid: ' + JSON.stringify(ppDup.rows));
+  const albumDup1 = Object.assign(catAnchor('https://www.facebook.com/media/set/?set=a.123&type=3', ''), { __texts: ['Timeline Photos', '42 photos'] });
+  const albumDup2 = Object.assign(catAnchor('https://www.facebook.com/media/set/?set=a.123', ''), { __texts: ['Timeline Photos', '42 photos'] });
+  state.anchors = { 'set=a.': [albumDup1] };
+  let paSwapped = false;
+  window.scrollBy = () => { if (!paSwapped) { paSwapped = true; state.anchors = { 'set=a.': [albumDup2] }; } };
+  const paDup = await F.profileAlbums(10);
+  assert.strictEqual(paDup.rows.length, 1, 'profile albums dedupe by album id: ' + JSON.stringify(paDup.rows));
+  window.scrollBy = () => {};
+  console.log('js profile category scrapers ok');
+})().catch(e => { console.error(e); process.exit(1); });
