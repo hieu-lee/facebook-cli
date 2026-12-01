@@ -255,6 +255,35 @@
   await sleep(300);scan();
   return {rows:[...acc].slice(0,n).map(([p,m])=>[m.name,{r:'u',v:p},trunc(m.info.join(' · '),120)])};
  };
+ F.groupPhotos=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/photo/?fbid="]'),12000);
+  if(!ok)return {rows:[],note:'no photos visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/photo/?fbid="]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const url=new URL(h);const id=url.searchParams.get('fbid');if(!id)continue;
+    const img=a.querySelector('img');
+    const descRaw=clean(a.getAttribute('aria-label')||a.title||(img&&(img.alt||img.title))||a.innerText||'');
+    const block=a.closest('[role=listitem]')||a.closest('[role=article]')||a.parentElement;
+    const blockRaw=block&&block!==a?clean(vtext(block).join(' ')):'';
+    const desc=descRaw&&!/^no photo description/i.test(descRaw)?descRaw:'';
+    const blockText=blockRaw&&!/^no photo description/i.test(blockRaw)?blockRaw:'';
+    const name=desc||blockText||'Photo';
+    // the description column carries whichever label text the name did
+    // not use; it is empty only when the page offered just one
+    const info=desc&&desc!==name?desc:(blockText&&blockText!==name?blockText:'');
+    if(!byId.has(id))byId.set(id,{id,name:(/^(Photo|Foto|Фото)$/i.test(name)?`Photo ${byId.size+1}`:name),url:h,info});
+   }
+   return [...byId.values()].map(p=>({k:p.id,v:[trunc(p.name,120),p.url,trunc(p.info,200)]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no photos visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a group's videos, newest first: the Media > Videos grid. Rows are
+ // [title, video URL, uploader]; the title is the link's own text (the
+ // caption), the uploader only exists inside the URL (/<user>/videos/<id>).
  F.notifs=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
   if(!ok)return {rows:[],note:'no notifications'};

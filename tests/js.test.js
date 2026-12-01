@@ -631,3 +631,58 @@ console.log('js removed-newest ok');
   ]) assert.strictEqual(kindOf(href), kind, href);
   console.log('js search kinds ok');
 })();
+
+// group photos (BlindFB #36): rows are [name, photo URL, description].
+// Own vm context so the page globals are private to this block.
+(async () => {
+  const vm = require('vm');
+  const state = { anchors: {} };
+  const document = {
+    documentElement: { scrollHeight: 400 }, body: {},
+    createTreeWalker: root => {
+      const nodes = ((root && root.__texts) || []).map(x => ({ nodeValue: x, parentElement: { closest: () => null } }));
+      let i = 0; return { nextNode: () => nodes[i++] || null };
+    },
+    querySelector: sel => {
+      if (sel.includes('progressbar')) return null;
+      for (const key of Object.keys(state.anchors)) if (sel.includes(key)) return state.anchors[key][0] || null;
+      return null;
+    },
+    querySelectorAll: sel => {
+      if (sel.includes('progressbar') || sel.includes('aria-busy') || sel.includes('loading-state')) return [];
+      for (const key of Object.keys(state.anchors)) if (sel.includes(key)) return state.anchors[key];
+      return [];
+    },
+  };
+  const window = { scrollY: 0, innerHeight: 500, scrollBy: () => {} };
+  const ctx = vm.createContext({ window, document, location: { href: 'https://www.facebook.com/' }, URL, setTimeout, NodeFilter: { SHOW_TEXT: 4 }, innerHeight: 500 });
+  vm.runInContext(src, ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx);
+  const F = window.__fb;
+  const photoAnchor = (href, label, block) => ({
+    href, innerText: '',
+    getAttribute: k => (k === 'href' ? href : k === 'aria-label' ? (label || null) : null),
+    querySelector: () => null,
+    closest: () => block || null,
+    parentElement: block || null,
+  });
+  // the description column carries the label text the name did not use,
+  // instead of being hard-coded empty
+  state.anchors = { '/photo/?fbid=': [
+    photoAnchor('https://www.facebook.com/photo/?fbid=111&set=gm.9', 'Sunset over the bay', { __texts: ['Sunset over the bay', 'June 2024'] }),
+    photoAnchor('https://www.facebook.com/photo/?fbid=112&set=gm.9', 'No photo description available.', null),
+  ] };
+  const gp = await F.groupPhotos(10);
+  assert.strictEqual(JSON.stringify(gp.rows), JSON.stringify([
+    ['Sunset over the bay', 'https://www.facebook.com/photo/?fbid=111&set=gm.9', 'Sunset over the bay June 2024'],
+    ['Photo 2', 'https://www.facebook.com/photo/?fbid=112&set=gm.9', ''],
+  ]), 'group photos rows: ' + JSON.stringify(gp.rows));
+  // dedupe across gather rounds is by fbid, not URL: after a scroll the
+  // same photo can come back under a different set= URL
+  state.anchors = { '/photo/?fbid=': [photoAnchor('https://www.facebook.com/photo/?fbid=222&set=a.1', 'Harbour', null)] };
+  let swapped = false;
+  window.scrollBy = () => { if (!swapped) { swapped = true; state.anchors = { '/photo/?fbid=': [photoAnchor('https://www.facebook.com/photo/?fbid=222&set=a.2', 'Harbour', null)] }; } };
+  const gpDup = await F.groupPhotos(10);
+  assert.strictEqual(gpDup.rows.length, 1, 'group photos dedupe by fbid: ' + JSON.stringify(gpDup.rows));
+  console.log('js group photos ok');
+})().catch(e => { console.error(e); process.exit(1); });

@@ -19,6 +19,7 @@ mod proto;
 mod refs;
 mod session;
 mod stories;
+mod group_photos;
 mod media;
 
 fn main() {
