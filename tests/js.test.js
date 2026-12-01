@@ -680,5 +680,20 @@ console.log('js removed-newest ok');
     catAnchor('https://www.facebook.com/reel/305202260360378/?s=fb_shorts_profile', '', reelBlock),
   ] }, () => F.profileReels(10));
   assert.strictEqual(JSON.stringify(pr.rows), JSON.stringify([['Reel 1', 'https://www.facebook.com/reel/305202260360378/', '22 views']]), 'profile reels rows: ' + JSON.stringify(pr.rows));
+  // dedupe across gather rounds is by ID, not URL: after a scroll the
+  // same photo / album can come back under a different URL
+  state.anchors = { 'fbid=': [catAnchor('https://www.facebook.com/photo.php?fbid=333&set=t.1&type=3', '')] };
+  let ppSwapped = false;
+  window.scrollBy = () => { if (!ppSwapped) { ppSwapped = true; state.anchors = { 'fbid=': [catAnchor('https://www.facebook.com/photo.php?fbid=333&set=p.2&type=3', '')] }; } };
+  const ppDup = await F.profilePhotos(10);
+  assert.strictEqual(ppDup.rows.length, 1, 'profile photos dedupe by fbid: ' + JSON.stringify(ppDup.rows));
+  const albumDup1 = Object.assign(catAnchor('https://www.facebook.com/media/set/?set=a.123&type=3', ''), { __texts: ['Timeline Photos', '42 photos'] });
+  const albumDup2 = Object.assign(catAnchor('https://www.facebook.com/media/set/?set=a.123', ''), { __texts: ['Timeline Photos', '42 photos'] });
+  state.anchors = { 'set=a.': [albumDup1] };
+  let paSwapped = false;
+  window.scrollBy = () => { if (!paSwapped) { paSwapped = true; state.anchors = { 'set=a.': [albumDup2] }; } };
+  const paDup = await F.profileAlbums(10);
+  assert.strictEqual(paDup.rows.length, 1, 'profile albums dedupe by album id: ' + JSON.stringify(paDup.rows));
+  window.scrollBy = () => {};
   console.log('js profile category scrapers ok');
 })().catch(e => { console.error(e); process.exit(1); });

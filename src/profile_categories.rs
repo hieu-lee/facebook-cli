@@ -16,13 +16,30 @@ use std::sync::Arc;
 /// profile.php?id= form takes the equivalent sk= parameter.
 fn tab_url(path: &str, vanity: &str, sk: &str) -> String {
     if let Some(id) = path.strip_prefix("/profile.php?id=") {
-        let id = id.split('&').next().unwrap_or(id);
+        let id = id.split(['&', '?', '#']).next().unwrap_or(id);
         format!("https://www.facebook.com/profile.php?id={id}&sk={sk}")
     } else {
+        // the resolved path can carry a query or fragment and a trailing
+        // slash; the tab segment must land on the bare vanity path
+        let path = path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches('/');
         format!("https://www.facebook.com{path}/{vanity}")
     }
 }
 
+/// One TSV record: cells flattened the way the existing row output does
+/// it (ops.rs `cell`), so a description with line breaks stays on its
+/// own record's line instead of splitting the record.
+fn tsv(cells: &[String]) -> String {
+    cells
+        .iter()
+        .map(|c| c.replace(['\t', '\n'], " "))
+        .collect::<Vec<_>>()
+        .join("\t")
+}
 async fn category_rows(
     d: &Daemon,
     out: &Out,
@@ -59,7 +76,7 @@ async fn category_rows(
                     })
                     .unwrap_or_default();
                 if f.len() >= 2 {
-                    out.line(f.join("\t"));
+                    out.line(tsv(&f));
                     printed = true;
                 }
             }
@@ -98,7 +115,7 @@ pub async fn profile_reels(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::tab_url;
+    use super::{tab_url, tsv};
 
     #[test]
     fn tab_url_forms() {
@@ -113,6 +130,27 @@ mod tests {
         assert_eq!(
             tab_url("/profile.php?id=123&ref=x", "reels_tab", "reels"),
             "https://www.facebook.com/profile.php?id=123&sk=reels"
+        );
+        assert_eq!(
+            tab_url("/serrebi?ref=x#top", "photos", "photos_of"),
+            "https://www.facebook.com/serrebi/photos"
+        );
+        assert_eq!(
+            tab_url("/serrebi/", "photos", "photos_of"),
+            "https://www.facebook.com/serrebi/photos"
+        );
+    }
+
+    #[test]
+    fn tsv_flattens_breaks_and_tabs() {
+        let cells = vec![
+            "Line one\nLine two".to_string(),
+            "https://www.facebook.com/x".to_string(),
+            "a\tb".to_string(),
+        ];
+        assert_eq!(
+            tsv(&cells),
+            "Line one Line two\thttps://www.facebook.com/x\ta b"
         );
     }
 }

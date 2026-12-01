@@ -271,9 +271,9 @@
     const img=a.querySelector('img');
     const desc=clean(a.getAttribute('aria-label')||a.title||(img&&(img.alt||img.title))||a.innerText||'');
     const name=desc&&!/^no photo description/i.test(desc)&&!/^view photo \d+$/i.test(desc)?desc:'';
-    if(!byId.has(id))byId.set(id,{name:(name||`Photo ${byId.size+1}`),url:h,info:''});
+    if(!byId.has(id))byId.set(id,{id,name:(name||`Photo ${byId.size+1}`),url:h,info:''});
    }
-   return [...byId.values()].map(p=>({k:p.url,v:[trunc(p.name,120),p.url,p.info]}));
+   return [...byId.values()].map(p=>({k:p.id,v:[trunc(p.name,120),p.url,p.info]}));
   },Math.min(120000,Math.max(25000,n*120)));
   if(!rows.length)return {rows:[],note:'no photos visible'};
   return {rows:rows.map(r=>r.v)};
@@ -294,9 +294,9 @@
     const name=clean(a.getAttribute('aria-label')||'')||ch[0]||'';
     if(!name)continue;
     const info=ch.filter(c=>c!==name).join(' · ');
-    if(!byId.has(id))byId.set(id,{name,url:h,info});
+    if(!byId.has(id))byId.set(id,{id,name,url:h,info});
    }
-   return [...byId.values()].map(p=>({k:p.url,v:[trunc(p.name,120),p.url,trunc(p.info,120)]}));
+   return [...byId.values()].map(p=>({k:p.id,v:[trunc(p.name,120),p.url,trunc(p.info,120)]}));
   },Math.min(120000,Math.max(25000,n*120)));
   if(!rows.length)return {rows:[],note:'no albums visible'};
   return {rows:rows.map(r=>r.v)};
