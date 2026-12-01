@@ -31,6 +31,10 @@ ACT
   group-join <group>                 join a group (reports joined / requested; membership questions come back as questions<TAB>n then q<TAB>text lines)
   group-apply <group> <answer>...    join a group by answering its membership questions in order (a choice question takes the option text)
   group-leave <group>                leave a group (reports not-a-member; a pending request is left alone)
+  group-videos <group> [-n 100]      a group's videos: title, video URL, uploader
+  group-files <group> [-n 100]       a group's files: name, sharing-post URL, type/date/uploader
+  group-events <group> [-n 100]      a group's events: title, event URL, date/creator
+  group-about <group>                a group's About tab: section, blank, section text
   friend-add <ref|url|@handle|id>    send a friend request (reports existing friends / pending requests)
 BROWSER (fallback; named tabs are separate from normal commands)
   page <name> open <url> | snapshot [filter]   bounded text + refs; max 6 pages
