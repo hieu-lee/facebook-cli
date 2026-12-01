@@ -9,6 +9,20 @@ const POST_EXTRA_SECS: u64 = 120;
 /// groupMembers scrolls 60 ms per member asked, 25 s to 120 s (js/ops.js). The time past the
 /// default 25 s comes on top of the limit, or navigation plus a long scroll overruns it and every
 /// gathered row is lost.
+/// pokes gathers with the same budget shape as the category lists
+/// (js/ops.js): 120 ms per row asked, 25 s to 120 s.
+fn pokes_extra_secs(argv: &[String]) -> u64 {
+    if argv.first().map(String::as_str) != Some("pokes") {
+        return 0;
+    }
+    let n = argv
+        .iter()
+        .rposition(|a| a == "-n")
+        .and_then(|i| argv.get(i + 1)?.parse::<u64>().ok())
+        .unwrap_or(100);
+    (n.saturating_mul(120).clamp(25_000, 120_000) - 25_000).div_ceil(1000)
+}
+
 fn members_extra_secs(argv: &[String]) -> u64 {
     if argv.first().map(String::as_str) != Some("members") {
         return 0;
@@ -55,7 +69,7 @@ pub async fn run(d: &Daemon, argv: &[String], cwd: &str, out: &Out) -> Res<()> {
         } else {
             0
         };
-        base + files * 130 + post + unlock + members_extra_secs(argv)
+        base + files * 130 + post + unlock + members_extra_secs(argv) + pokes_extra_secs(argv)
     };
     match tokio::time::timeout(
         std::time::Duration::from_secs(limit),
@@ -137,6 +151,8 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "group-invite" => crate::group_invite::group_invite(d, &argv[1..], out).await,
         "group-photos" => crate::group_photos::group_photos(d, &argv[1..], out).await,
         "group-videos" => crate::group_categories::group_videos(d, &argv[1..], out).await,
+        "pokes" => crate::pokes::pokes(d, &argv[1..], out).await,
+        "poke" => crate::pokes::poke(d, &argv[1..], out).await,
         "group-files" => crate::group_categories::group_files(d, &argv[1..], out).await,
         "group-events" => crate::group_categories::group_events(d, &argv[1..], out).await,
         "group-about" => crate::group_categories::group_about(d, &argv[1..], out).await,
@@ -163,7 +179,7 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
 
 #[cfg(test)]
 mod tests {
-    use super::members_extra_secs;
+    use super::{members_extra_secs, pokes_extra_secs};
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -182,5 +198,12 @@ mod tests {
             95
         );
         assert_eq!(members_extra_secs(&argv(&["posts", "g", "-n", "5000"])), 0);
+    }
+
+    #[test]
+    fn pokes_allowance_covers_the_gather() {
+        assert_eq!(pokes_extra_secs(&argv(&["pokes"])), 0);
+        assert_eq!(pokes_extra_secs(&argv(&["pokes", "-n", "1000"])), 95);
+        assert_eq!(pokes_extra_secs(&argv(&["posts", "-n", "1000"])), 0);
     }
 }

@@ -44,6 +44,8 @@ ACT
   group-invite <group> <friend>... [--dry]   invite friends by exact name; reports invited<TAB>count
   group-photos <group> [-n 50]        a group's photos: name, photo URL, description
   group-videos <group> [-n 100]      a group's videos: title, video URL, uploader
+  pokes [-n 100]                     who poked you and suggested pokes: name, profile URL, detail, action
+  poke <who> [--dry]                 poke a person from the pokes page (poke back, or a suggested poke)
   group-files <group> [-n 100]       a group's files: name, sharing-post URL, type/date/uploader
   group-events <group> [-n 100]      a group's events: title, event URL, date/creator
   group-about <group>                a group's About tab: section, blank, section text

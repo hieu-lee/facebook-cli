@@ -10,6 +10,7 @@ mod feed;
 mod group_create;
 mod group_invite;
 mod group_categories;
+mod pokes;
 mod group_photos;
 mod profile_categories;
 mod help;

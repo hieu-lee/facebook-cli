@@ -1071,6 +1071,35 @@ console.log('js removed-newest ok');
   const aboutShort = { querySelector: sel => (sel === 'h2' ? {} : null), querySelectorAll: sel => (sel === 'h2' ? [{ innerText: 'Privacy', parentElement: { __texts: ['Privacy', 'Public'] } }] : []) };
   const gaShort = await runCat({}, () => F2.groupAbout(), aboutShort);
   assert.deepStrictEqual(gaShort.rows, [['Privacy', '', 'Public']], 'group about short section: ' + JSON.stringify(gaShort.rows));
+  // pokes: incoming rows carry their profile link and poke text; the
+  // suggested rows are name-only. Poke finds a row by path or by name
+  // and the click must change the row.
+  const pokeLink = (href, name) => ({ href, innerText: name, getAttribute: k => (k === 'href' ? href : null) });
+  const mkPokeRow = (text, link) => ({
+    innerText: text,
+    querySelector: sel => (sel.includes('a[href]') ? link : null),
+    parentElement: { innerText: text + ' and a lot more page text around it that is not part of the row at all, really quite a lot of it, more and more' },
+  });
+  const inRow = mkPokeRow('Danielle Cools\npoked you 8 times in a row! March 21\nPoke back', pokeLink('https://www.facebook.com/danielle.foulds/', 'Danielle Cools'));
+  const inBtn = { innerText: 'Poke back', parentElement: inRow, click: () => { inRow.innerText = 'Danielle Cools\nYou poked Danielle! March 21\nPoke'; } };
+  inRow.querySelector = sel => (sel.includes('a[href]') ? pokeLink('https://www.facebook.com/danielle.foulds/', 'Danielle Cools') : null);
+  const sgRow = mkPokeRow('Wendy Bracey\nPoke', null);
+  const sgBtn = { innerText: 'Poke', parentElement: sgRow, click: () => { sgRow.innerText = 'Wendy Bracey\nPoked'; } };
+  const pk = await runCat({ 'button': [inBtn, sgBtn] }, () => F2.pokes(10));
+  assert.deepStrictEqual(pk.rows, [
+    ['Danielle Cools', 'https://www.facebook.com/danielle.foulds/', 'poked you 8 times in a row! March 21', 'back'],
+    ['Wendy Bracey', '', 'Suggested poke', 'poke'],
+  ], 'pokes rows: ' + JSON.stringify(pk.rows));
+  global.document.contains = () => true;
+  const peek = F2.pokePeek('https://www.facebook.com/danielle.foulds/');
+  assert.strictEqual(peek.name, 'Danielle Cools', 'poke peek by path: ' + JSON.stringify(peek));
+  assert.strictEqual(peek.via, 'Poke back');
+  const peekSg = F2.pokePeek('Wendy Bracey');
+  assert.strictEqual(peekSg.via, 'Poke', 'poke peek by name: ' + JSON.stringify(peekSg));
+  assert.strictEqual(F2.pokePeek('Nobody Here').err, 'no poke row for Nobody Here');
+  const poked = await F2.poke('https://www.facebook.com/danielle.foulds/');
+  assert.strictEqual(poked.poked, 'Danielle Cools', 'poke by path fragment: ' + JSON.stringify(poked));
+  console.log('js pokes ok');
   console.log('js category scrapers ok');
 
   // searchFriends: the chip reports aria-pressed the moment it is tapped,
