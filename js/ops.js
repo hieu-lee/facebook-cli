@@ -255,6 +255,93 @@
   await sleep(300);scan();
   return {rows:[...acc].slice(0,n).map(([p,m])=>[m.name,{r:'u',v:p},trunc(m.info.join(' · '),120)])};
  };
+ // a group's videos, newest first: the Media > Videos grid. Rows are
+ // [title, video URL, uploader]; the title is the link's own text (the
+ // caption), the uploader only exists inside the URL (/<user>/videos/<id>).
+ F.groupVideos=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/videos/"]'),12000);
+  if(!ok)return {rows:[],note:'no videos visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/videos/"]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const m=h.match(/\/([^/?#]+)\/videos\/(\d+)/);if(!m)continue;
+    const title=clean(a.innerText||a.getAttribute('aria-label')||'');
+    if(!byId.has(m[2]))byId.set(m[2],{id:m[2],name:(title&&!/^video with no available description/i.test(title)?title:`Video ${byId.size+1}`),url:h,info:m[1]});
+   }
+   return [...byId.values()].map(v=>({k:v.id,v:[trunc(v.name,120),v.url,v.info]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no videos visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a group's files: the Files tab is a table (name / type / modified), and
+ // the name links to the post that shared the file, not a download. Rows
+ // are [filename, permalink URL, "type · date · uploader"].
+ F.groupFiles=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/permalink/"]'),12000);
+  if(!ok)return {rows:[],note:'no files visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byUrl=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/permalink/"]')){
+    const name=clean(a.innerText||'');if(!name)continue;
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const block=a.closest('[role=row]')||a.closest('[role=listitem]')||a.closest('tr')||a.parentElement;
+    const rest=block?clean(vtext(block).join(' ')).replace(name,'').trim():'';
+    // a file row is known by the table metadata beside the name (type /
+    // date / uploader), not by the filename's shape: README, module.c
+    // and design.sketch are files too
+    if(!rest)continue;
+    if(!byUrl.has(h))byUrl.set(h,{name,url:h,info:rest});
+   }
+   return [...byUrl.values()].map(f=>({k:f.url,v:[trunc(f.name,120),f.url,trunc(f.info,160)]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no files visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a group's events, upcoming first then past: cards linking /events/<id>,
+ // labelled with title, date and who created/shared them. Rows are
+ // [title, event URL, "date · creator"].
+ F.groupEvents=async(n)=>{
+  const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/events/"]'),12000);
+  if(!ok)return {rows:[],note:'no events visible'};
+  await sleep(600);
+  const rows=await gather(n,()=>{
+   const byId=new Map();
+   for(const a of document.querySelectorAll('[role=main] a[href*="/events/"]')){
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const m=h.match(/\/events\/(\d+)/);if(!m)continue;
+    const block=a.closest('[role=listitem]')||a.closest('[role=article]')||a.parentElement;
+    const ch=block?clean(vtext(block).join(' ')):'';
+    const title=clean(a.innerText||'')||ch;
+    if(!title)continue;
+    const info=ch.startsWith(title)?ch.slice(title.length).trim():ch;
+    if(!byId.has(m[1]))byId.set(m[1],{name:title,url:'https://www.facebook.com/events/'+m[1]+'/',info});
+   }
+   return [...byId.values()].map(e=>({k:e.url,v:[trunc(e.name,120),e.url,trunc(e.info,160)]}));
+  },Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no events visible'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a group's About tab: descriptive sections, not a feed. Rows are
+ // [section, "", section text] — the same row shape as the other group
+ // lists, so the app shows them the same way.
+ F.groupAbout=async()=>{
+  const m=await waitFor(()=>{const m=main();return m&&m.querySelector('h2')&&m},12000);
+  if(!m)return {err:'group about not found'};
+  await sleep(600);
+  const rows=[];const seenT=new Set();
+  for(const h of m.querySelectorAll('h2')){
+   const title=clean(h.innerText||'');if(!title||seenT.has(title))continue;seenT.add(title);
+   let box=h.parentElement,txt='';
+   for(let up=0;box&&up<3;up++){const t=clean(vtext(box).join(' '));if(t.length>title.length){txt=t;break;}box=box.parentElement;}
+   if(txt.startsWith(title))txt=txt.slice(title.length).trim();
+   if(txt)rows.push([trunc(title,60),'',trunc(txt,600)]);
+  }
+  if(!rows.length){const t=clean(vtext(m).join(' '));if(t)rows.push(['About','',trunc(t,1000)]);}
+  return {rows};
+ };
  F.notifs=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
   if(!ok)return {rows:[],note:'no notifications'};

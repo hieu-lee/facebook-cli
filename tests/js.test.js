@@ -631,3 +631,93 @@ console.log('js removed-newest ok');
   ]) assert.strictEqual(kindOf(href), kind, href);
   console.log('js search kinds ok');
 })();
+
+// group category scrapers (BlindFB #36): group videos/files/events read
+// their tab grids into [name, url, info] rows. Own vm context, like the
+// search-kinds block above, so the page globals are private to this block.
+(async () => {
+  const vm = require('vm');
+  const state = { anchors: {}, main: null };
+  const document = {
+    documentElement: { scrollHeight: 400 }, body: {},
+    createTreeWalker: root => {
+      const nodes = ((root && root.__texts) || []).map(x => ({ nodeValue: x, parentElement: { closest: () => null } }));
+      let i = 0; return { nextNode: () => nodes[i++] || null };
+    },
+    querySelector: sel => {
+      if (sel.includes('progressbar')) return null;
+      if (sel === '[role=main]') return state.main || {};
+      for (const key of Object.keys(state.anchors)) if (sel.includes(key)) return state.anchors[key][0] || null;
+      return null;
+    },
+    querySelectorAll: sel => {
+      if (sel.includes('progressbar') || sel.includes('aria-busy') || sel.includes('loading-state')) return [];
+      if (sel === 'h2') return state.main && state.main.heads ? state.main.heads : [];
+      for (const key of Object.keys(state.anchors)) if (sel.includes(key)) return state.anchors[key];
+      return [];
+    },
+  };
+  const window = { scrollY: 0, innerHeight: 500, scrollBy: () => {} };
+  const ctx = vm.createContext({ window, document, location: { href: 'https://www.facebook.com/' }, URL, setTimeout, NodeFilter: { SHOW_TEXT: 4 }, innerHeight: 500 });
+  vm.runInContext(src, ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx);
+  const F = window.__fb;
+  const catAnchor = (href, text, block) => ({
+    href, innerText: text || '',
+    getAttribute: k => (k === 'href' ? href : null),
+    querySelector: () => null,
+    closest: () => block || null,
+    parentElement: block || null,
+  });
+  const runCat = async (anchors, fn, main) => { state.anchors = anchors; state.main = main || null; return fn(); };
+  const gv = await runCat({ '/videos/': [
+    catAnchor('https://www.facebook.com/michael.wilmot.946/videos/1684366869888073/?idorvanity=1845964302314497', 'Who wants a full episode?'),
+    catAnchor('https://www.facebook.com/april.s/videos/2390735365015320/?idorvanity=1845964302314497', 'Video with no available description'),
+    catAnchor('https://www.facebook.com/michael.wilmot.946/videos/1684366869888073/?idorvanity=1845964302314497', 'Who wants a full episode?'),
+  ] }, () => F.groupVideos(10));
+  assert.strictEqual(JSON.stringify(gv.rows), JSON.stringify([
+    ['Who wants a full episode?', 'https://www.facebook.com/michael.wilmot.946/videos/1684366869888073/?idorvanity=1845964302314497', 'michael.wilmot.946'],
+    ['Video 2', 'https://www.facebook.com/april.s/videos/2390735365015320/?idorvanity=1845964302314497', 'april.s'],
+  ]), 'group videos rows: ' + JSON.stringify(gv.rows));
+  const fileBlock = { __texts: ['2020-CHRISTMAS-FUN-PACK.pdf', 'PDF', 'December 22, 2022', 'April Southerland'] };
+  const gf = await runCat({ '/permalink/': [
+    catAnchor('https://www.facebook.com/groups/aiofanclub/permalink/3402470739997171/', '2020-CHRISTMAS-FUN-PACK.pdf', fileBlock),
+    catAnchor('https://www.facebook.com/groups/aiofanclub/permalink/3402470739997172/', 'A pinned announcement'),
+  ] }, () => F.groupFiles(10));
+  assert.strictEqual(gf.rows.length, 1, 'group files rows: ' + JSON.stringify(gf.rows));
+  assert.strictEqual(gf.rows[0][0], '2020-CHRISTMAS-FUN-PACK.pdf');
+  assert.match(gf.rows[0][2], /April Southerland/, 'file info carries the uploader');
+  const evBlock = { __texts: ['Triple 10 Giveaway Livestream!!!', 'Sun, Nov 15', 'Created by Daniel Roth'] };
+  const ge = await runCat({ '/events/': [
+    catAnchor('https://www.facebook.com/events/4507193409549479/?acontext=%7B%7D', 'Triple 10 Giveaway Livestream!!!', evBlock),
+  ] }, () => F.groupEvents(10));
+  assert.strictEqual(JSON.stringify(ge.rows), JSON.stringify([['Triple 10 Giveaway Livestream!!!', 'https://www.facebook.com/events/4507193409549479/', 'Sun, Nov 15 Created by Daniel Roth']]), 'group events rows: ' + JSON.stringify(ge.rows));
+  const aboutBox = { __texts: ['About this group', 'Welcome to the fan club!'] };
+  const aboutHeads = [{ innerText: 'About this group', parentElement: aboutBox }];
+  const aboutMain = { querySelector: sel => (sel === 'h2' ? {} : null), querySelectorAll: sel => (sel === 'h2' ? aboutHeads : []), heads: aboutHeads };
+  const ga = await runCat({}, () => F.groupAbout(), aboutMain);
+  assert.strictEqual(JSON.stringify(ga.rows), JSON.stringify([['About this group', '', 'Welcome to the fan club!']]), 'group about rows: ' + JSON.stringify(ga.rows));
+  // dedupe across gather rounds is by video ID, not URL: after a scroll
+  // the same video can come back under a different idorvanity= URL
+  state.anchors = { '/videos/': [catAnchor('https://www.facebook.com/u.ser/videos/999/?idorvanity=111', 'Clip')] };
+  let gvSwapped = false;
+  window.scrollBy = () => { if (!gvSwapped) { gvSwapped = true; state.anchors = { '/videos/': [catAnchor('https://www.facebook.com/u.ser/videos/999/?idorvanity=222', 'Clip')] }; } };
+  const gvDup = await F.groupVideos(10);
+  assert.strictEqual(gvDup.rows.length, 1, 'group videos dedupe by video id: ' + JSON.stringify(gvDup.rows));
+  window.scrollBy = () => {};
+  // a file is known by its row metadata, not its extension: README,
+  // module.c, design.sketch and Budget.numbers all count
+  const gfExt = await runCat({ '/permalink/': [
+    catAnchor('https://www.facebook.com/groups/g/permalink/1/', 'README', { __texts: ['README', 'Text', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/2/', 'module.c', { __texts: ['module.c', 'C source', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/3/', 'design.sketch', { __texts: ['design.sketch', 'Sketch', 'Jan 3, 2025', 'April'] }),
+    catAnchor('https://www.facebook.com/groups/g/permalink/4/', 'Budget.numbers', { __texts: ['Budget.numbers', 'Numbers', 'Jan 3, 2025', 'April'] }),
+  ] }, () => F.groupFiles(10));
+  assert.strictEqual(JSON.stringify(gfExt.rows.map(r => r[0])), JSON.stringify(['README', 'module.c', 'design.sketch', 'Budget.numbers']), 'group files names: ' + JSON.stringify(gfExt.rows));
+  // an About section body counts however short it is
+  const shortHeads = [{ innerText: 'Privacy', parentElement: { __texts: ['Privacy', 'Public'] } }];
+  const shortMain = { querySelector: sel => (sel === 'h2' ? {} : null), querySelectorAll: sel => (sel === 'h2' ? shortHeads : []), heads: shortHeads };
+  const gaShort = await runCat({}, () => F.groupAbout(), shortMain);
+  assert.strictEqual(JSON.stringify(gaShort.rows), JSON.stringify([['Privacy', '', 'Public']]), 'group about short section: ' + JSON.stringify(gaShort.rows));
+  console.log('js group category scrapers ok');
+})().catch(e => { console.error(e); process.exit(1); });
