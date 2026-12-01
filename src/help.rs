@@ -7,6 +7,9 @@ READ
   posts [who] [-n 10]                same, for a profile / page / group (/groups/ID)
   view <post> [-n 10]                by, stats, text, then c<TAB>author<TAB>time<TAB>text per comment
   profile [who]                      key<TAB>value lines
+  profile-photos <who> [-n 100] [--by]   a profile's photos (of them; --by = their own uploads): name, photo URL
+  profile-albums <who> [-n 100]      a profile's photo albums: name, album URL, photo count
+  profile-reels <who> [-n 100]       a profile's reels: name, reel URL, view count
   friends [who] [-n 30]              name, ref, mutual friends
   groups [-n 100] [--urls]           groups you have joined: name, ref, privacy and size
   members <group> [-n 200] [--urls]  people in a group: name, ref, role or join info
