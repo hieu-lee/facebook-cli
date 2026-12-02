@@ -303,32 +303,61 @@
   if(!rows.length)return {rows:[],note:'no pokes'};
   return {rows:rows.map(r=>r.v)};
  };
- // find one poke row for a person: by profile path when the spec is a
+ // a profile's match key: the path, except profile.php keeps its id —
+ // /profile.php on its own is every numeric profile at once, and
+ // matching it poked the wrong person (Codex review, PR #96).
+ F.pokeKey=(href)=>{
+  try{
+   const u=new URL(abs(href||''),location.href);
+   const pth=u.pathname.replace(/\/$/,'');
+   if(pth==='/profile.php'){const id=u.searchParams.get('id');if(id)return '/profile.php?id='+id;}
+   return pth;
+  }catch(_){return '';}
+ };
+ // find one poke row for a person: by profile key when the spec is a
  // URL or path, else by exact name. Returns {name, via} or {err}.
  F.pokeFind=(who)=>{
   const w=String(who||'').trim();if(!w)return {err:'no person given'};
-  const byPath=w.replace(/^https?:\/\/(www\.)?facebook\.com/,'').replace(/[?#].*$/,'').replace(/\/$/,'');
+  const specKey=F.pokeKey(w);
   const cands=[];
   for(const b of document.querySelectorAll('button')){
    const label=clean(b.innerText||'');
    if(!/^(poke back|poke)$/i.test(label))continue;
    const row=F.pokeRow(b,label==='Poke back');if(!row)continue;
    const a=row.querySelector('a[href]');
-   let path='';
-   if(a){try{path=new URL(abs(a.href||a.getAttribute('href')||''),location.href).pathname.replace(/\/$/,'');}catch(_){}}
+   const key=a?F.pokeKey(a.href||a.getAttribute('href')||''):'';
    const name=a?clean(a.innerText||''):clean(row.innerText||'').replace(/\n+/g,' ').replace(/^profile photo\s*/i,'').replace(/\s*poke$/i,'').trim();
-   if(name)cands.push({b,name,path,via:label,row});
+   if(name)cands.push({b,name,key,via:label,row});
   }
-  let m=byPath?cands.filter(c=>c.path&&c.path===byPath):[];
+  let m=specKey?cands.filter(c=>c.key&&c.key===specKey):[];
   if(!m.length)m=cands.filter(c=>c.name.toLowerCase()===w.toLowerCase());
   if(!m.length)return {err:'no poke row for '+w};
   if(m.length>1)return {err:'several poke rows match '+w};
   return m[0];
  };
- // serializable view of pokeFind for --dry: who would be poked
- F.pokePeek=(who)=>{const h=F.pokeFind(who);return h.err?{err:h.err}:{name:h.name,via:h.via};};
+ // pokeFind with the page given time to work: goto returns before the
+ // rows render, and suggested rows only mount as the page scrolls —
+ // wait for the first rows, then scroll until the target mounts or
+ // the page stops growing.
+ F.pokeSearch=async(who)=>{
+  await waitFor(()=>[...document.querySelectorAll('button')].some(b=>/^poke( back)?$/i.test(clean(b.innerText||''))),12000);
+  let hit=F.pokeFind(who);
+  if(!hit.err)return hit;
+  let lastH=0,still=0;
+  for(let i=0;i<40;i++){
+   window.scrollBy(0,Math.max(600,innerHeight||600));
+   await sleep(500);
+   hit=F.pokeFind(who);
+   if(!hit.err)return hit;
+   const h=(document.documentElement&&document.documentElement.scrollHeight)||0;
+   if(h===lastH){if(++still>=3)break;}else{still=0;lastH=h;}
+  }
+  return hit;
+ };
+ // serializable view of pokeSearch for --dry: who would be poked
+ F.pokePeek=async(who)=>{const h=await F.pokeSearch(who);return h.err?{err:h.err}:{name:h.name,via:h.via};};
  F.poke=async(who)=>{
-  const hit=F.pokeFind(who);
+  const hit=await F.pokeSearch(who);
   if(hit.err)return {err:hit.err};
   const before=clean(hit.row.innerText||'');
   hit.b.click();

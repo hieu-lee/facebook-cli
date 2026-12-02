@@ -650,11 +650,40 @@ console.log('js removed-newest ok');
       ['Danielle Cools', 'https://www.facebook.com/danielle.foulds/', 'poked you 8 times in a row! March 21', 'back'],
       ['Wendy Bracey', '', 'Suggested poke', 'poke'],
     ], 'pokes rows: ' + JSON.stringify(pk.rows));
-    assert.strictEqual(G.pokePeek('https://www.facebook.com/danielle.foulds/').via, 'Poke back');
-    assert.strictEqual(G.pokePeek('Wendy Bracey').via, 'Poke');
-    assert.strictEqual(G.pokePeek('Nobody Here').err, 'no poke row for Nobody Here');
+    assert.strictEqual((await G.pokePeek('https://www.facebook.com/danielle.foulds/')).via, 'Poke back');
+    assert.strictEqual((await G.pokePeek('Wendy Bracey')).via, 'Poke');
+    assert.strictEqual((await G.pokePeek('Nobody Here')).err, 'no poke row for Nobody Here');
     const poked = await G.poke('https://www.facebook.com/danielle.foulds/');
     assert.strictEqual(poked.poked, 'Danielle Cools', 'poke: ' + JSON.stringify(poked));
+    // profile.php rows: the id is part of the match (Codex P1) — and
+    // the search waits for rows and scrolls for late ones (Codex P2s).
+    const mkCtx = (buttons, onScroll) => {
+      const doc2 = { querySelectorAll: sel => (sel.includes('button') ? buttons : []), querySelector: () => null, contains: () => true };
+      const ctx2 = vm.createContext({ window: { scrollBy: onScroll || (() => {}) }, document: doc2, location: { href: 'https://www.facebook.com/pokes' }, URL, setTimeout, Date, innerHeight: 800, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) });
+      vm.runInContext(src, ctx2);
+      const G2 = ctx2.window.__fb;
+      Object.assign(G2, { sleep: async () => {}, waitFor: async f => { for (let i = 0; i < 200; i++) { const v = f(); if (v) return v; await new Promise(r => setTimeout(r, 5)); } return false; } });
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx2);
+      return G2;
+    };
+    const mkIdRow = (id, name) => {
+      const link2 = { href: 'https://www.facebook.com/profile.php?id=' + id, innerText: name, getAttribute: k => (k === 'href' ? 'https://www.facebook.com/profile.php?id=' + id : null) };
+      const row2 = { innerText: name + '\npoked you! May 4\nPoke back', querySelector: sel => (sel.includes('a[href]') ? link2 : null), parentElement: { innerText: 'page text '.repeat(40) } };
+      const btn2 = { innerText: 'Poke back', parentElement: row2, clicked: false, click: () => { btn2.clicked = true; row2.innerText = name + '\nYou poked ' + name + '! May 4\nPoke'; } };
+      return { row2, btn2 };
+    };
+    const idA = mkIdRow('111', 'First Person'), idB = mkIdRow('222', 'Second Person');
+    const Gid = mkCtx([idA.btn2, idB.btn2]);
+    assert.strictEqual((await Gid.pokePeek('https://www.facebook.com/profile.php?id=222')).name, 'Second Person');
+    assert.strictEqual((await Gid.poke('https://www.facebook.com/profile.php?id=111')).poked, 'First Person');
+    assert.ok(idA.btn2.clicked && !idB.btn2.clicked, 'only the id=111 button was clicked');
+    // a suggested row that only mounts after a scroll
+    const lateRow2 = { innerText: 'Late Friend\nPoke', querySelector: () => null, parentElement: { innerText: 'page text '.repeat(40) } };
+    const lateBtn2 = { innerText: 'Poke', parentElement: lateRow2, click: () => { lateRow2.innerText = 'Late Friend\nPoked'; } };
+    const scrollButtons = [];
+    const Gscroll = mkCtx(scrollButtons, () => { if (!scrollButtons.length) scrollButtons.push(lateBtn2); });
+    assert.strictEqual((await Gscroll.poke('Late Friend')).poked, 'Late Friend');
+    console.log('js pokes review fixes ok');
     console.log('js pokes ok');
   })().catch(e => { console.error(e); process.exit(1); });
 })();
