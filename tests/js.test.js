@@ -276,6 +276,38 @@ console.log('js removed-newest ok');
     assert.match(res, /Messenger app first/);
     console.log('js pinDone restore failure ok');
   }
+  // the same words as CHAT CONTENT must not read as a restore failure:
+  // the main area holds a conversation grid whose preview says them.
+  // And the full-page form (main showing the failure instead of any
+  // conversation) must still be named (Codex review, PR #85).
+  {
+    const runMain = async main => {
+      const F13 = { ...F, sleep: async () => {}, dismissRestore: async () => true };
+      global.window = { __fb: F13 };
+      global.document = {
+        body: {},
+        querySelector: s => (s.includes('[role=main]') ? main : null),
+        querySelectorAll: s => (s.includes('[role=main]') ? [main] : []),
+      };
+      new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+      return F13.pinDone(5000);
+    };
+    const chatMain = {
+      innerText: 'Chats Alice I could not restore a deleted photo 1h',
+      querySelector: s => (s.includes('[role=grid]') || s.includes('[role=log]') ? {} : null),
+      querySelectorAll: () => [],
+    };
+    assert.strictEqual(await runMain(chatMain), true, 'chat content mentioning restore is not a restore failure');
+    const pageMain = {
+      innerText: 'Messenger could not restore your history. Check the PIN, or restore history in Messenger and retry.',
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const res2 = await runMain(pageMain);
+    assert.strictEqual(typeof res2, 'string', 'the full-page failure form is still named');
+    assert.match(res2, /could not restore your chat history/i);
+    console.log('js pinDone restore scope ok');
+  }
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;
   // a visible dialog still does
