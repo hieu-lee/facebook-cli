@@ -72,8 +72,10 @@ pub async fn poke(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         let who = serde_json::to_string(&spec).unwrap_or_else(|_| "\"\"".into());
         if a.flag("dry") {
             let v = b
-                .eval(&t, &format!("window.__fb.pokePeek({who})"))
+                .eval(&t, &format!("window.__fb.pokePeek({who}).then(JSON.stringify)"))
                 .await?;
+            let v: Value = serde_json::from_str(v.as_str().unwrap_or("{}"))
+                .map_err(|e| e.to_string())?;
             if let Some(e) = v["err"].as_str() {
                 return Err(e.to_string());
             }

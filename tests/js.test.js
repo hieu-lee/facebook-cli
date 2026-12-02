@@ -1091,14 +1091,41 @@ console.log('js removed-newest ok');
     ['Wendy Bracey', '', 'Suggested poke', 'poke'],
   ], 'pokes rows: ' + JSON.stringify(pk.rows));
   global.document.contains = () => true;
-  const peek = F2.pokePeek('https://www.facebook.com/danielle.foulds/');
+  const peek = await F2.pokePeek('https://www.facebook.com/danielle.foulds/');
   assert.strictEqual(peek.name, 'Danielle Cools', 'poke peek by path: ' + JSON.stringify(peek));
   assert.strictEqual(peek.via, 'Poke back');
-  const peekSg = F2.pokePeek('Wendy Bracey');
+  const peekSg = await F2.pokePeek('Wendy Bracey');
   assert.strictEqual(peekSg.via, 'Poke', 'poke peek by name: ' + JSON.stringify(peekSg));
-  assert.strictEqual(F2.pokePeek('Nobody Here').err, 'no poke row for Nobody Here');
+  assert.strictEqual((await F2.pokePeek('Nobody Here')).err, 'no poke row for Nobody Here');
   const poked = await F2.poke('https://www.facebook.com/danielle.foulds/');
   assert.strictEqual(poked.poked, 'Danielle Cools', 'poke by path fragment: ' + JSON.stringify(poked));
+  // profile.php rows: the id is part of the match — id=222's spec must
+  // never land on id=111's row (Codex P1 on the pokes PR).
+  const mkIdRow = (id, name) => {
+    const link = { href: 'https://www.facebook.com/profile.php?id=' + id, innerText: name, getAttribute: k => (k === 'href' ? 'https://www.facebook.com/profile.php?id=' + id : null) };
+    const row = { innerText: name + '\npoked you! May 4\nPoke back', querySelector: sel => (sel.includes('a[href]') ? link : null), parentElement: { innerText: 'page text '.repeat(40) } };
+    const btn = { innerText: 'Poke back', parentElement: row, clicked: false, click: () => { btn.clicked = true; row.innerText = name + '\nYou poked ' + name + '! May 4\nPoke'; } };
+    return { row, btn };
+  };
+  const idA = mkIdRow('111', 'First Person'), idB = mkIdRow('222', 'Second Person');
+  await runCat({ 'button': [idA.btn, idB.btn] }, async () => {
+    global.document.contains = () => true;
+    const pkB = await F2.pokePeek('https://www.facebook.com/profile.php?id=222');
+    assert.strictEqual(pkB.name, 'Second Person', 'peek id=222: ' + JSON.stringify(pkB));
+    const pkA = await F2.poke('https://www.facebook.com/profile.php?id=111');
+    assert.strictEqual(pkA.poked, 'First Person', 'poke id=111: ' + JSON.stringify(pkA));
+    assert.ok(idA.btn.clicked && !idB.btn.clicked, 'only the id=111 button was clicked');
+  });
+  console.log('js pokes profile-id ok');
+  // rows render after goto returns, and suggested rows mount late:
+  // the search waits, then keeps looking while the page "scrolls".
+  const lateRow = mkPokeRow('Late Friend\nPoke', null);
+  const lateBtn = { innerText: 'Poke', parentElement: lateRow, click: () => { lateRow.innerText = 'Late Friend\nPoked'; } };
+  const lateButtons = [];
+  setTimeout(() => { lateButtons.push(lateBtn); }, 900);
+  const lateHit = await runCat({ 'button': lateButtons }, async () => { global.document.contains = () => true; return F2.poke('Late Friend'); });
+  assert.strictEqual(lateHit.poked, 'Late Friend', 'late-mounted poke: ' + JSON.stringify(lateHit));
+  console.log('js pokes late rows ok');
   console.log('js pokes ok');
   console.log('js category scrapers ok');
 
