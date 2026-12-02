@@ -243,7 +243,133 @@ console.log('js removed-newest ok');
   const lazy = await run(mk(40, true), 400);
   assert.strictEqual(lazy.chats.length, 40); // pagination that lands after reaching the bottom is awaited
   assert.strictEqual(lazy.complete, true);
+  // slow pagination: the next page lands ~5s after the bottom is reached.
+  // A single settled recheck (or a short settle window) proves the list
+  // "complete" at the first mounted page; the sustained settle must not.
+  const mkSlow = total => {
+    let mounted = Math.min(total, 14), top = 0, grown = null;
+    const row = i => ({
+      text: ['Chat ' + i, 'hi', '·', '1h'],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (2000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      get scrollHeight() { return mounted * 100; },
+      clientHeight: 500,
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.min(v, this.scrollHeight - 500);
+        if (top + 500 >= this.scrollHeight - 2 && mounted < total && !grown)
+          grown = setTimeout(() => { mounted = total; grown = null; }, 5000);
+      },
+      querySelector: () => true,
+      querySelectorAll: sq => (sq.includes('row') || sq.includes('a[') ? Array.from({ length: mounted }, (_, i) => row(i)) : []),
+    };
+  };
+  const slow = await run(mkSlow(40), 400);
+  assert.strictEqual(slow.chats.length, 40, 'slow pagination is awaited, not cut at the first page');
+  assert.strictEqual(slow.complete, true);
+  // a fetch still in flight past the whole 8s settle window: the loader
+  // is on screen the entire time, and the next page lands at ~12s. The
+  // loading detector (pageLoading) is what keeps the scan from calling
+  // the first page complete at 8s — it was referenced but never defined,
+  // so every check silently read "not loading" (Codex P1, PR #91).
+  const mkLoad = total => {
+    let mounted = Math.min(total, 14), top = 0, grown = null;
+    const row = i => ({
+      text: ['Chat ' + i, 'hi', '·', '1h'],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (3000 + i) + '/' : null) } : null),
+    });
+    const bar = { getBoundingClientRect: () => ({ width: 20, height: 20 }) };
+    return {
+      parentElement: null,
+      get scrollHeight() { return mounted * 100; },
+      clientHeight: 500,
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.min(v, this.scrollHeight - 500);
+        if (top + 500 >= this.scrollHeight - 2 && mounted < total && !grown)
+          grown = setTimeout(() => { mounted = total; grown = null; }, 12000);
+      },
+      querySelector: () => true,
+      querySelectorAll: sq => {
+        if (sq.includes('progressbar') || sq.includes('aria-busy') || sq.includes('loading-state')) return mounted < total ? [bar] : [];
+        return Array.from({ length: mounted }, (_, i) => row(i));
+      },
+    };
+  };
+  const inflight = await run(mkLoad(40), 400);
+  assert.strictEqual(inflight.chats.length, 40, 'an in-flight load past the settle window is awaited, not cut');
+  assert.strictEqual(inflight.complete, true);
+  console.log('js chats in-flight load ok');
+  // the stall path: the list does not react to scrolling at all for ~5s,
+  // then scrolls and mounts normally. A short stall counter gives up
+  // mid-list; the scan must wait out a standstill that is not a load.
+  const mkStall = total => {
+    let mounted = Math.min(total, 14), top = 0;
+    const t0 = Date.now();
+    const row = i => ({
+      text: ['Chat ' + i, 'hi', '·', '1h'],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (2000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      scrollHeight: total * 100,
+      clientHeight: 500,
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        if (Date.now() - t0 < 5000) return; // frozen: no reaction yet
+        top = Math.min(v, this.scrollHeight - 500);
+        mounted = Math.min(total, mounted + 10);
+      },
+      querySelector: () => true,
+      querySelectorAll: sq => (sq.includes('row') || sq.includes('a[') ? Array.from({ length: mounted }, (_, i) => row(i)) : []),
+    };
+  };
+  const stalled = await run(mkStall(40), 400);
+  assert.strictEqual(stalled.chats.length, 40, 'a list frozen for seconds mid-scan is not given up on');
+  assert.strictEqual(stalled.complete, true);
   console.log('js chats ok');
+
+  // slow history: 40 messages, 27 mounted, the rest land ~6s after the
+  // scroll first reaches the top. A ~1s (or even 3.5s) no-growth check
+  // returns the first window as the whole conversation.
+  {
+    const total = 40;
+    let mounted = 27, top = 0, grown = null;
+    const article = i => ({
+      getAttribute: () => null,
+      closest: () => article._self || null,
+      getBoundingClientRect: () => ({ right: 100, left: 0, width: 100, height: 10 }),
+      querySelector: sq => (sq.includes('data-message-id') ? { getAttribute: () => 'm' + i } : sq.includes('aria-label') ? {} : null),
+      querySelectorAll: sq => (sq.includes('aria-label') ? [{ getAttribute: () => 'At 4:05 PM, Alice: msg ' + i }] : []),
+    });
+    const mkArticle = i => { const a = article(i); a.closest = () => a; return a; };
+    const log = {
+      parentElement: null,
+      clientHeight: 500,
+      get scrollHeight() { return mounted * 100; },
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.max(0, Math.min(v, this.scrollHeight - 500));
+        if (top === 0 && mounted < total && !grown)
+          grown = setTimeout(() => { mounted = total; grown = null; }, 6000);
+      },
+      querySelectorAll: sq => {
+        if (sq.includes('progressbar') || sq.includes('aria-busy') || sq.includes('loading-state')) return [];
+        return Array.from({ length: mounted }, (_, k) => mkArticle(total - mounted + k));
+      },
+    };
+    const F3 = { ...F };
+    global.window = { __fb: F3 };
+    global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: sq => (sq === '[role=log]' ? log : null) };
+    global.getComputedStyle = () => ({ overflowY: 'auto', visibility: 'visible' });
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    const out = await F3.read(1000000);
+    assert.strictEqual(out.msgs.length, total, 'slow history fetch is awaited, not cut at the first window');
+    assert.strictEqual(out.complete, true);
+    console.log('js read slow history ok');
+  }
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;
   // a visible dialog still does

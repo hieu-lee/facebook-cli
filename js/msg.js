@@ -60,13 +60,21 @@
   await waitFor(labelled,6000,100);
   const msgCount=l=>l.filter(m=>!m.d).length;
   let acc=snapshot(log);
-  let prev=-1,stable=0;
+  let prev=-1,complete=false,lastGrow=Date.now();
+  // a full-history read (a huge n) needs far more scroll rounds than a page
+  const maxRounds=n>500?600:60;
   // scroll up until enough history is mounted; rows that get unmounted on the way stay in `acc`
-  for(let i=0;i<60&&msgCount(acc)<n+3;i++){
+  for(let i=0;i<maxRounds&&msgCount(acc)<n+3;i++){
    await dismissRestore();
    const have=msgCount(acc);
-   if(have===prev){if(++stable>=4)break;}else stable=0; // ~1s without growth = start of the conversation
-   prev=have;
+   if(have!==prev){prev=have;lastGrow=Date.now();}
+   // Messenger can take seconds to fetch the next history chunk after the
+   // scroll reaches the top: ~1s without growth proves only the first
+   // mounted window and calls it the whole conversation. Completeness
+   // needs a sustained 8s with no growth AND nothing still loading, while
+   // the scroll stays pinned to the top so the fetch stays asked.
+   let loading=false;try{loading=F.pageLoading(log);}catch(_){}
+   if(!loading&&Date.now()-lastGrow>=8000){complete=true;break;}
    if(sc)sc.scrollTop=0;else window.scrollTo(0,0);
    await sleep(250);
    await waitFor(labelled,3000,100);
@@ -82,7 +90,7 @@
   for(let i=out.length-1;i>=0;i--){first=i;res.push(out[i]);if(!out[i].d&&++msgs>=n)break;}
   // keep the nearest date header above the oldest returned message
   for(let j=first-1;j>=0;j--)if(out[j].d){if(j!==first)res.push(out[j]);break;}
-  return {msgs:res.reverse()};
+  return {msgs:res.reverse(),complete};
  };
  F.chats=async n=>{
   await dismissRestore();
@@ -92,10 +100,12 @@
   if(sc){sc.scrollTop=0;await sleep(400);}
   const atBottom=()=>!sc||sc.scrollTop+sc.clientHeight>=sc.scrollHeight-2;
   const seen=new Map();
-  let stall=0,prevSeen=-1,prevTop=-1,complete=false,bottomSeen=-1,bottomH=-1;
+  let stallSince=0,prevSeen=-1,prevTop=-1,complete=false,bottomSeen=-1,bottomH=-1,bottomSince=0;
   const t0=Date.now();
-  // time-budgeted, not iteration-budgeted: a large account must actually be scanned, not truncated early
-  while(Date.now()-t0<20000){
+  // time-budgeted, not iteration-budgeted: a large account must actually be scanned, not truncated early.
+  // 60s, not 20s: the scan spends most of its time waiting out the settle
+  // windows below, and on a slow account 20s runs out mid-list.
+  while(Date.now()-t0<60000){
    for(const row of g.querySelectorAll('[role=row]')){
     const a=row.querySelector('a[href*="/t/"]');if(!a)continue;
     const href=a.getAttribute('href');if(seen.has(href))continue;
@@ -111,15 +121,30 @@
    }
    // genuine exhaustion, checked BEFORE consulting `n`: a cap must never get mislabelled as the real end
    if(atBottom()){
-    // bottom of what is mounted so far: lazy pagination may still be fetching, so require one settled recheck
-    if(!sc||(seen.size===bottomSeen&&sc.scrollHeight===bottomH)){complete=true;break;}
-    bottomSeen=seen.size;bottomH=sc.scrollHeight;
-    await sleep(700);continue;
+    // Bottom of what is mounted so far is not the end of the list: lazy
+    // pagination fetches the next page once the bottom is reached, and on
+    // a slow connection that fetch lands seconds later — a single settled
+    // recheck proves lists "complete" at one mounted page. Only a bottom
+    // that stays unchanged, with no load in flight, for a sustained 8s
+    // settle window is the real end; re-pin the scroll meanwhile so the
+    // fetch stays asked.
+    let loading=false;try{loading=F.pageLoading(sc||g);}catch(_){}
+    if(seen.size!==bottomSeen||(sc&&sc.scrollHeight!==bottomH)||loading){bottomSeen=seen.size;bottomH=sc?sc.scrollHeight:-1;bottomSince=Date.now();}
+    else if(Date.now()-bottomSince>=8000){complete=true;break;}
+    if(sc)sc.scrollTop=sc.scrollHeight;
+    await sleep(400);continue;
    }
+   bottomSince=0;
    if(seen.size>=n)break;                 // enough for the caller; completeness stays unproven (false)
-   // stuck = nothing new AND the list did not move: scrolling that still advances is progress, not a stall
+   // stuck = nothing new AND the list did not move AND nothing is loading:
+   // scrolling that still advances is progress, not a stall, and a fetch
+   // in flight is not a stall either — a short counter gives up after a
+   // couple of seconds even mid-fetch, truncating slow accounts partway.
+   // Only 8s of true standstill short of the bottom gives up, unproven.
    const top=sc?sc.scrollTop:0;
-   if(seen.size===prevSeen&&top===prevTop){if(++stall>=8)break;}else stall=0; // stuck short of the bottom: give up, unproven
+   let loading=false;try{loading=F.pageLoading(sc||g);}catch(_){}
+   if(seen.size===prevSeen&&top===prevTop&&!loading){if(!stallSince)stallSince=Date.now();else if(Date.now()-stallSince>=8000)break;}
+   else stallSince=0;
    prevSeen=seen.size;prevTop=top;
    // step by (less than) a viewport: a virtualized list unmounts rows it was scrolled past
    sc.scrollTop=Math.min(sc.scrollTop+Math.max(sc.clientHeight*0.7,100),sc.scrollHeight);
