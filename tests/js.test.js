@@ -269,6 +269,39 @@ console.log('js removed-newest ok');
   const slow = await run(mkSlow(40), 400);
   assert.strictEqual(slow.chats.length, 40, 'slow pagination is awaited, not cut at the first page');
   assert.strictEqual(slow.complete, true);
+  // a fetch still in flight past the whole 8s settle window: the loader
+  // is on screen the entire time, and the next page lands at ~12s. The
+  // loading detector (pageLoading) is what keeps the scan from calling
+  // the first page complete at 8s — it was referenced but never defined,
+  // so every check silently read "not loading" (Codex P1, PR #91).
+  const mkLoad = total => {
+    let mounted = Math.min(total, 14), top = 0, grown = null;
+    const row = i => ({
+      text: ['Chat ' + i, 'hi', '·', '1h'],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (3000 + i) + '/' : null) } : null),
+    });
+    const bar = { getBoundingClientRect: () => ({ width: 20, height: 20 }) };
+    return {
+      parentElement: null,
+      get scrollHeight() { return mounted * 100; },
+      clientHeight: 500,
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.min(v, this.scrollHeight - 500);
+        if (top + 500 >= this.scrollHeight - 2 && mounted < total && !grown)
+          grown = setTimeout(() => { mounted = total; grown = null; }, 12000);
+      },
+      querySelector: () => true,
+      querySelectorAll: sq => {
+        if (sq.includes('progressbar') || sq.includes('aria-busy') || sq.includes('loading-state')) return mounted < total ? [bar] : [];
+        return Array.from({ length: mounted }, (_, i) => row(i));
+      },
+    };
+  };
+  const inflight = await run(mkLoad(40), 400);
+  assert.strictEqual(inflight.chats.length, 40, 'an in-flight load past the settle window is awaited, not cut');
+  assert.strictEqual(inflight.complete, true);
+  console.log('js chats in-flight load ok');
   // the stall path: the list does not react to scrolling at all for ~5s,
   // then scrolls and mounts normally. A short stall counter gives up
   // mid-list; the scan must wait out a standstill that is not a load.
