@@ -524,7 +524,20 @@
   // close afterwards, which the gone-check below would otherwise call
   // unlocked. Name it wherever it appears, dialog or full page.
   const RESTORE_FAIL=/could not restore|couldn't restore|cannot restore|unable to restore/i;
-  const restoreFail=()=>{for(const d of document.querySelectorAll('[role=dialog],[role=main]')){const t=F.clean(d.innerText||'');if(t.length<1000&&RESTORE_FAIL.test(t))return t;}return null;};
+  // only restore UI may name a restore failure: a dialog, an alert, or a
+  // main area that is showing the failure INSTEAD of a conversation. The
+  // main area of a working chat view holds the grid/log, and a message
+  // like "I could not restore a deleted photo" in it is chat content,
+  // not a terminal failure (Codex review, facebook-cli PR #85).
+  const restoreFail=()=>{
+   for(const d of document.querySelectorAll('[role=dialog]')){const t=F.clean(d.innerText||'');if(t.length<1000&&RESTORE_FAIL.test(t))return t;}
+   for(const m of document.querySelectorAll('[role=main]')){
+    for(const a of m.querySelectorAll('[role=alert]')){const t=F.clean(a.innerText||'');if(t&&t.length<1000&&RESTORE_FAIL.test(t))return t;}
+    if(m.querySelector('[role=grid],[role=log]'))continue;
+    const t=F.clean(m.innerText||'');if(t.length<1000&&RESTORE_FAIL.test(t))return t;
+   }
+   return null;
+  };
   const failMsg=t=>'Facebook could not restore your chat history: '+t+' — this can happen even with the correct PIN; restore your history in the Messenger app first, then retry unlock here.';
   const clicked=new WeakSet();
   const end=Date.now()+(budget||240000);
