@@ -620,7 +620,15 @@ pub fn is_post_path(p: &str) -> bool {
             .position(|s| *s == name)
             .is_some_and(|i| i + 1 < segs.len())
     };
+    // a group permalink: /groups/<numeric id>/permalink/<post id>/
+    let group_permalink = segs.len() == 4
+        && segs[0] == "groups"
+        && segs[2] == "permalink"
+        && !segs[1].is_empty()
+        && segs[1].chars().all(|c| c.is_ascii_digit())
+        && !segs[3].is_empty();
     after("posts")
+        || group_permalink
         || after("videos")
         || after("reel")
         || segs.iter().any(|s| s.starts_with("pfbid") && s.len() > 5)
@@ -716,6 +724,8 @@ mod tests {
         for ok in [
             "/page/posts/pfbid0X",
             "/groups/1/posts/2",
+            "/groups/111/permalink/222/",
+            "/groups/111/permalink/222",
             "/photo/?fbid=1&set=a.2",
             "/reel/123/",
             "/permalink.php?story_fbid=1&id=2",
@@ -730,6 +740,9 @@ mod tests {
             "/profile.php?id=123&ref=pfbid",
             "/some.page",
             "/groups/1/",
+            "/groups/111/permalink/",
+            "/groups/permalink/222",
+            "/groups/abc/permalink/222/",
             "/",
             "/posts/",
             "/page/posts",
