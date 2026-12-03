@@ -241,11 +241,13 @@ async fn launch(p: &Plan, show: bool) -> Res<()> {
         args.push("--headless=new".into());
     }
     args.push("about:blank".into());
-    spawn_process(&p.exe, &args, p.windows).await
+    spawn_process(&p.exe, &args, p.windows, !show).await
 }
 
 /// Start a detached process (through powershell.exe for Windows binaries under WSL).
-async fn spawn_process(exe: &str, args: &[String], windows: bool) -> Res<()> {
+/// A `headless` Chrome on Linux is kept off the accessibility bus: a screen reader would
+/// otherwise see its invisible pages and follow their focus away from the user's app.
+async fn spawn_process(exe: &str, args: &[String], windows: bool, headless: bool) -> Res<()> {
     if windows {
         // Start-Process joins its argument list with spaces: callers pre-quote values that contain spaces
         let list = args
@@ -273,6 +275,12 @@ async fn spawn_process(exe: &str, args: &[String], windows: bool) -> Res<()> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if headless {
+            // Chromium registers with AT-SPI when the session says a screen reader runs
+            // (ACCESSIBILITY_ENABLED=1, or the desktop setting when it is unset); only an
+            // explicit 0 keeps it off. A visible sign-in window keeps its accessibility.
+            c.env("ACCESSIBILITY_ENABLED", "0");
+        }
         let mut child =
             crate::ipc::spawn_detached(&mut c).map_err(|e| format!("launch chrome: {e}"))?;
         // reap it when it exits (a closed visible login Chrome would otherwise stay a zombie)
@@ -427,7 +435,7 @@ impl UserChrome {
         if fresh {
             self.clear_endpoint();
         }
-        spawn_process(&self.exe, &[url.to_string()], self.windows).await
+        spawn_process(&self.exe, &[url.to_string()], self.windows, false).await
     }
 
     /// Connect to its debugging endpoint (blocks until the user accepts Chrome's consent dialog).
