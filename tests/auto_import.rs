@@ -78,12 +78,35 @@ async fn client_can_manage_browser_selection_on_a_shared_daemon() {
         .await
         .unwrap();
     let source_methods = tokio::time::timeout(std::time::Duration::from_secs(5), source).await;
+    // Source-less login under the flag must not probe any browser profile:
+    // it fails as not-logged-in instead of looking for a Chrome to import from.
+    let sourceless = fb()
+        .env("FB_NO_AUTO_IMPORT", "1")
+        .arg("login")
+        .output()
+        .await
+        .unwrap();
     let stop = fb().arg("stop").output().await.unwrap();
     browser.abort();
-    std::fs::remove_dir_all(fixture).unwrap();
+    // The client exits once the daemon sends its exit frame, but the daemon may
+    // still hold state/daemon.lock briefly (share_mode(0) on Windows): retry.
+    let mut removed = std::fs::remove_dir_all(&fixture);
+    for _ in 0..50 {
+        if removed.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        removed = std::fs::remove_dir_all(&fixture);
+    }
+    removed.unwrap();
 
     assert!(status.status.success(), "{status:?}");
     assert!(stop.status.success(), "{stop:?}");
+    assert!(!sourceless.status.success());
+    assert!(
+        String::from_utf8_lossy(&sourceless.stderr).contains("not logged in to Facebook"),
+        "{sourceless:?}"
+    );
     for result in [app, ordinary] {
         assert!(!result.status.success());
         assert!(

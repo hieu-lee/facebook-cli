@@ -166,6 +166,11 @@ pub async fn import(dest: &Cdp, out: &Out, guided: bool, from: Option<(&str, boo
         };
         (fb_cookies(&c, true).await?, close_source.then_some(c))
     } else {
+        // ponytail: no_auto_import means the embedding app owns browser selection; a
+        // source-less import would probe profiles it never picked. Explicit --from only.
+        if out.no_auto_import {
+            return Err(NOT_LOGGED_IN.into());
+        }
         let chromes = connect::user_chromes();
         let mut got: Option<(Vec<Value>, Option<Arc<Cdp>>)> = None;
         let mut refused = false;
