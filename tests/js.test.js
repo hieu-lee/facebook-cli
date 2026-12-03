@@ -243,6 +243,52 @@ console.log('js removed-newest ok');
   const lazy = await run(mk(40, true), 400);
   assert.strictEqual(lazy.chats.length, 40); // pagination that lands after reaching the bottom is awaited
   assert.strictEqual(lazy.complete, true);
+  // Czech/Slovak presence text is dropped like the English form, not folded
+  // into the chat's name: "Právě aktivní" is the row's status, "Bea" its
+  // name. Forms as Facebook renders them live (2026-11-29).
+  const mkCs = () => {
+    const texts = [
+      ['Právě aktivní', 'Bea', 'ahoj', '·', '2 min'],
+      ['Teraz aktívne', 'Cal', 'cau', '·', '3 min'],
+      ['Aktivní před 5 min', 'Dee', 'hej', '·', '1 h'],
+      ['Aktivní před 1r', 'Eli', 'cau', '·', '4 t'],
+      ['Aktívny/-a pred 5 min', 'Fay', 'hej', '·', '5 min'],
+      ['Aktívny/-a pred 3 d.', 'Gil', 'ahoj', '·', '6 d.'],
+      ['Iva', 'Aktivní před obědem, potom už ne', '·', '2 h'],
+      ['Aktivní před důchodem', 'poslední zpráva', '·', '3 h'],
+      ['Aktivní před 1 t', 'Hal', 'ahoj', '·', '1 t'],
+      ['Active 1w ago', 'Ivo', 'cau', '·', '2w'],
+    ];
+    const row = i => ({
+      text: texts[i],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (2000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      scrollHeight: 300, clientHeight: 500, scrollTop: 0,
+      querySelector: () => true,
+      querySelectorAll: () => texts.map((_, i) => row(i)),
+    };
+  };
+  const cs = await run(mkCs(), 20);
+  assert.strictEqual(cs.chats.length, 10);
+  assert.strictEqual(cs.chats[0].name, 'Bea');
+  assert.strictEqual(cs.chats[1].name, 'Cal');
+  assert.strictEqual(cs.chats[2].name, 'Dee');
+  assert.strictEqual(cs.chats[3].name, 'Eli');
+  assert.strictEqual(cs.chats[4].name, 'Fay');
+  assert.strictEqual(cs.chats[5].name, 'Gil');
+  // weeks and years are real time expressions too: the chunk is presence,
+  // so the name after it is the chat's name
+  assert.strictEqual(cs.chats[8].name, 'Hal');
+  assert.strictEqual(cs.chats[9].name, 'Ivo');
+  // před/pred without a real time expression is text, not presence: the
+  // preview sentence stays the preview, and the group title stays the name
+  // (a bare "před .+" once dropped both, promoting the preview to the name).
+  assert.strictEqual(cs.chats[6].name, 'Iva');
+  assert.strictEqual(cs.chats[6].preview, 'Aktivní před obědem, potom už ne');
+  assert.strictEqual(cs.chats[7].name, 'Aktivní před důchodem');
+  assert.strictEqual(cs.chats[7].preview, 'poslední zpráva');
   console.log('js chats ok');
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;
