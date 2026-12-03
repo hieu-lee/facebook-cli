@@ -215,7 +215,7 @@ async fn chat_list(
     b: &std::sync::Arc<Browser>,
     n: usize,
     max_age: Duration,
-) -> Res<(Vec<Chat>, bool)> {
+) -> Res<(Vec<Chat>, bool, Duration)> {
     let requested = Instant::now();
     let uid = crate::ops::uid(d, b).await?;
     let usable = |c: &ChatCache, extra_fresh: bool| {
@@ -226,7 +226,7 @@ async fn chat_list(
     if let Some(c) = d.chat_cache.lock().await.as_ref()
         && usable(c, false)
     {
-        return Ok((c.list.clone(), c.complete));
+        return Ok((c.list.clone(), c.complete, c.at.elapsed()));
     }
     // one scan at a time: concurrent lookups share the first one's result
     let _scan = d.chat_scan.lock().await;
@@ -234,7 +234,7 @@ async fn chat_list(
     if let Some(c) = d.chat_cache.lock().await.as_ref()
         && usable(c, true)
     {
-        return Ok((c.list.clone(), c.complete));
+        return Ok((c.list.clone(), c.complete, c.at.elapsed()));
     }
     let generation = b.generation.load(std::sync::atomic::Ordering::SeqCst);
     let (list, complete) = fetch_chats(b, n).await?;
@@ -250,7 +250,7 @@ async fn chat_list(
     };
     cache.save(&d.chats_file());
     *d.chat_cache.lock().await = Some(cache);
-    Ok((list, complete))
+    Ok((list, complete, Duration::ZERO))
 }
 
 /// One TSV field: tabs and newlines would split a record.
@@ -282,7 +282,8 @@ pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let (list, _complete) = if a.flag("archived") {
         fetch_archived_chats(&b, want).await?
     } else {
-        chat_list(d, &b, want, Duration::ZERO).await?
+        let (list, complete, _age) = chat_list(d, &b, want, Duration::ZERO).await?;
+        (list, complete)
     };
     let mut shown = 0;
     for c in list {
@@ -442,11 +443,17 @@ pub async fn resolve(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> Res
         ))
     };
     // the deep list: an exact name may sit below a partial match ("Alice Work" vs "Alice")
-    let (list1, complete1) = chat_list(d, b, RESOLVE_DEPTH, RESOLVE_TTL).await?;
+    let (list1, complete1, age1) = chat_list(d, b, RESOLVE_DEPTH, RESOLVE_TTL).await?;
     let trustworthy1 = complete1;
     let mut found = find(&list1, trustworthy1);
-    if matches!(&found, Some((hits, _)) if hits.is_empty()) || found.is_none() {
-        let (list2, complete2) = chat_list(d, b, RESOLVE_DEPTH, Duration::ZERO).await?;
+    // A rescan only helps when the first look was incomplete or its data is
+    // old enough for a new chat to have appeared since. A complete scan that
+    // just ran cannot gain entries from an immediate second pass, and on a
+    // slow machine that second full scan is what pushes a name lookup past
+    // the caller's timeout.
+    let stale = !complete1 || age1 > Duration::from_secs(30);
+    if stale && (matches!(&found, Some((hits, _)) if hits.is_empty()) || found.is_none()) {
+        let (list2, complete2, _age2) = chat_list(d, b, RESOLVE_DEPTH, Duration::ZERO).await?;
         let trustworthy2 = complete2;
         found = find(&list2, trustworthy2);
     }
