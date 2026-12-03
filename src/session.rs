@@ -102,7 +102,7 @@ async fn write_cookies(dest: &Cdp, cookies: &[Value]) -> Res<()> {
 }
 
 /// Connect to a source browser. Chrome's consent dialog makes the handshake wait for the user.
-async fn connect_source(uc: &UserChrome, port: u16, path: &str, out: &Out) -> Res<Arc<Cdp>> {
+async fn connect_source(connect: impl Future<Output = Res<Arc<Cdp>>>, out: &Out) -> Res<Arc<Cdp>> {
     let hint = out.clone();
     let hinter = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -110,7 +110,7 @@ async fn connect_source(uc: &UserChrome, port: u16, path: &str, out: &Out) -> Re
     });
     let wait = async {
         tokio::select! {
-            r = tokio::time::timeout(Duration::from_secs(150), uc.connect(port, path)) => {
+            r = tokio::time::timeout(Duration::from_secs(150), connect) => {
                 r.map_err(|_| "timed out waiting for the Allow click in Chrome".to_string())?
             }
             _ = until_cancelled(out) => Err("cancelled by client".to_string()),
@@ -166,10 +166,16 @@ async fn open_endpoint(uc: &UserChrome, out: &Out) -> Res<()> {
 
 /// Copy the Facebook session of the user's Chrome into `dest`. `guided` may open/launch Chrome
 /// to switch remote debugging on; otherwise only an already-available endpoint is used.
-pub async fn import(dest: &Cdp, out: &Out, guided: bool, from: Option<&str>) -> Res<usize> {
-    let (cookies, ours) = if let Some(spec) = from {
-        let c = connect::open_spec(spec).await?;
-        (fb_cookies(&c, true).await?, None)
+pub async fn import(dest: &Cdp, out: &Out, guided: bool, from: Option<(&str, bool)>) -> Res<usize> {
+    // An explicit source can be one the caller started just for this import.
+    let (cookies, ours) = if let Some((spec, close_source)) = from {
+        let connect = connect::open_spec(spec);
+        let c = if out.no_auto_import {
+            connect_source(connect, out).await?
+        } else {
+            connect.await?
+        };
+        (fb_cookies(&c, true).await?, close_source.then_some(c))
     } else {
         let chromes = connect::user_chromes();
         let mut got: Option<(Vec<Value>, Option<Arc<Cdp>>)> = None;
@@ -178,7 +184,7 @@ pub async fn import(dest: &Cdp, out: &Out, guided: bool, from: Option<&str>) -> 
         for uc in &chromes {
             if let Some((port, path)) = uc.endpoint() {
                 let t = Instant::now();
-                match connect_source(uc, port, &path, out).await {
+                match connect_source(uc.connect(port, &path), out).await {
                     Ok(c) => {
                         let cookies = fb_cookies(&c, true).await?;
                         // a browser without a Facebook login must not hide a later one that has it
@@ -220,7 +226,7 @@ pub async fn import(dest: &Cdp, out: &Out, guided: bool, from: Option<&str>) -> 
             let (port, path) = wait_endpoint(uc, 40, out)
                 .await
                 .ok_or("Chrome did not expose remote debugging (older Chrome? use `fb login --visible`), or the login was cancelled")?;
-            let c = match connect_source(uc, port, &path, out).await {
+            let c = match connect_source(uc.connect(port, &path), out).await {
                 Ok(c) => c,
                 Err(e) => {
                     out.err("fb: I started Chrome to read the session and it is still open; close it normally\n");
@@ -262,6 +268,9 @@ pub async fn ensure(d: &Daemon, b: &Arc<crate::browser::Browser>, out: &Out) -> 
         return Err(EXPIRED.into());
     }
     if !logged_in(&b.cdp).await {
+        if out.no_auto_import {
+            return Err(NOT_LOGGED_IN.into());
+        }
         // invalidate BEFORE the cookies change (commands that start from now on re-check the account),
         // and again after (see below)
         // exclusive: no mutation may run while the account is being replaced
@@ -289,16 +298,20 @@ async fn session_accepted(b: &Arc<crate::browser::Browser>) -> bool {
     !matches!(b.goto(&t, "https://www.facebook.com/").await, Err(e) if e == NOT_LOGGED_IN)
 }
 
-/// `fb login [--visible] [--from <port|ws-url>]`
+/// `fb login [--visible] [--from <port|ws-url> [--close-source]]`
 pub async fn login(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
-    let a = crate::ops::parse(args, &["from"], &["visible"])?;
+    let a = crate::ops::parse(args, &["from"], &["visible", "close-source"])?;
+    let source = a.opt("from").map(|spec| (spec, a.flag("close-source")));
+    if a.flag("close-source") && (source.is_none() || a.flag("visible")) {
+        return Err("--close-source requires an explicit --from browser".into());
+    }
     if a.flag("visible") {
         return login_visible(d, out).await;
     }
     let b = d.browser_show(false).await?;
     let _one_import_at_a_time = d.import_lock.lock().await;
     // an explicit --from always imports: the user is asking for that browser's account
-    if a.opt("from").is_none()
+    if source.is_none()
         && logged_in(&b.cdp).await
         && !b.stale_session.load(std::sync::atomic::Ordering::SeqCst)
         && session_accepted(&b).await
@@ -311,7 +324,7 @@ pub async fn login(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         return Err("cancelled by client; the account was not changed".into());
     }
     d.reset_account_caches().await; // before the cookies change, so in-flight mutations notice
-    let n = import(&b.cdp, out, true, a.opt("from")).await?;
+    let n = import(&b.cdp, out, true, source).await?;
     // another account may have been imported: its chats are not the old account's chats
     d.reset_account_caches().await;
     b.stale_session

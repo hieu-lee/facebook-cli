@@ -66,6 +66,7 @@ pub fn run(argv: Vec<String>) -> i32 {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let token = crate::ipc::client_token();
+    let no_auto_import = std::env::var("FB_NO_AUTO_IMPORT").as_deref() == Ok("1");
     let req = if argv.first().map(String::as_str) == Some("batch") {
         let mut lines: Vec<String> = argv[1..].to_vec();
         if lines.is_empty() || lines.iter().any(|l| l == "-") {
@@ -80,10 +81,11 @@ pub fn run(argv: Vec<String>) -> i32 {
                     .map(String::from),
             );
         }
-        serde_json::json!({"batch": lines, "cwd": cwd, "token": token}).to_string() + "\n"
+        serde_json::json!({"batch": lines, "cwd": cwd, "token": token, "no_auto_import": no_auto_import})
     } else {
-        serde_json::json!({"argv": argv, "cwd": cwd, "token": token}).to_string() + "\n"
+        serde_json::json!({"argv": argv, "cwd": cwd, "token": token, "no_auto_import": no_auto_import})
     };
+    let req = req.to_string() + "\n";
     if s.write_all(req.as_bytes()).is_err() {
         eprintln!("daemon write failed");
         return 2;
