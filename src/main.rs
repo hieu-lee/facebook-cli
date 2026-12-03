@@ -15,6 +15,7 @@ mod keys;
 mod messenger;
 mod ops;
 mod page;
+mod pokes;
 mod proto;
 mod refs;
 mod session;

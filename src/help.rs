@@ -15,6 +15,8 @@ READ
   photos <who> [--out dir] [-n 10 | --all]  protected profile-photo downloads
   Media output: d<TAB>directory, then numbered filenames; join them to form paths. Search names first and use a ref.
   notifs [-n 15]                     time, !=unread, text, ref
+  pokes [-n 100]                     who poked you and suggested pokes: name, profile URL, detail, action
+  poke <who> [--dry]                 poke a person from the pokes page (poke back, or a suggested poke)
 MESSENGER
   chats [-n 20] [--unread] [name]    ref, flags(! unread, g group, e e2ee), time, name, preview
   read <chat> [-n 20]                `# date` lines, then `HH:MM sender: text` ([img] [file], {emoji} reactions)

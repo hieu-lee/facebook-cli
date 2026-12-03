@@ -7,11 +7,12 @@
  // canonical path; keeps the query only where it identifies the target (profile.php?id=, permalink.php?story_fbid=&id=, photo?fbid=)
  const stripQ=h=>{const c=canon(h);return c.includes('?')?c:(c.replace(/\/$/,'')||'/');};
  // scroll the page until `collect()` yields n rows or growth stalls
- const gather=async(n,collect,ms=25000,sc=null,progress=null,finalize=null,order=null)=>{
+ const gather=async(n,collect,ms=25000,sc=null,progress=null,finalize=null,order=null,done=null)=>{
   const t0=Date.now();let last=0,stall=0;const map=new Map();
   while(Date.now()-t0<ms){
    for(const r of collect(map))if(!map.has(r.k))map.set(r.k,r);
    if(map.size>=n)break;
+   if(done&&done())break;
    const current=progress?progress():map.size;
    if(current===last){if(++stall>=14)break;}else{stall=0;last=current;}
    const el=typeof sc==='function'?sc():sc;
@@ -202,7 +203,7 @@
    if(bottom&&signature===lastSignature)bottomSince??=Date.now();else bottomSince=null;
    lastSignature=signature;
    return out;
-  });
+  },25000,null,null,null,null,()=>bottomSince!==null&&Date.now()-bottomSince>=2500);
   return {rows:rows.map(r=>r.v),complete:!!listRoot&&listRoot.isConnected&&main()?.contains(listRoot)&&friendRoot()===listRoot&&hasCards&&!unparsed.size&&rows.length<n&&bottomSince!==null&&Date.now()-bottomSince>=2500&&!(listRoot||main())?.querySelector('[aria-busy="true"],[role=progressbar]')};
  };
  const linkShown=a=>{const s=getComputedStyle(a);return s.visibility==='visible'&&(a.getClientRects().length>0||s.display==='contents'&&!!clean(a.innerText))};
@@ -254,6 +255,116 @@
   /* the limit can be reached before the details of the last member render: let them settle once */
   await sleep(300);scan();
   return {rows:[...acc].slice(0,n).map(([p,m])=>[m.name,{r:'u',v:p},trunc(m.info.join(' · '),120)])};
+ };
+ // the pokes page (facebook.com/pokes): an incoming list (people who
+ // poked you, each row with a profile link, a "poked you ..." line and a
+ // Poke back button) over a Suggested Pokes list (name + Poke button, no
+ // link). Rows are [name, profile URL, detail, action] with action
+ // "back" or "poke"; suggested rows have no URL.
+ F.pokeRow=(btn,needLink)=>{
+  const btnText=clean(btn.innerText||'');
+  let el=btn;
+  for(let up=0;el&&up<8;up++){
+   el=el.parentElement;if(!el)break;
+   const t=clean(el.innerText||'');
+   if(t.length>160)return null;
+   if(t.length<=btnText.length+1)continue;
+   if(needLink&&!el.querySelector('a[href]'))continue;
+   return el;
+  }
+  return null;
+ };
+ F.pokeRows=()=>{
+  const out=new Map();
+  for(const b of document.querySelectorAll('button')){
+   const label=clean(b.innerText||'');
+   const back=/^poke back$/i.test(label),sug=/^poke$/i.test(label);
+   if(!back&&!sug)continue;
+   const row=F.pokeRow(b,back);if(!row)continue;
+   const text=clean(row.innerText||'').replace(/\n+/g,' ');
+   if(back){
+    const a=row.querySelector('a[href]');if(!a)continue;
+    let h=abs(a.href||a.getAttribute('href')||'');if(!h)continue;if(h.startsWith('/'))h='https://www.facebook.com'+h;
+    const name=clean(a.innerText||'');if(!name)continue;
+    const info=text.replace(name,'').replace(/\s*poke back$/i,'').replace(/^profile photo\s*/i,'').trim();
+    out.set('in:'+h,[name,h,info,'back']);
+   }else{
+    const name=text.replace(/^profile photo\s*/i,'').replace(/\s*poke$/i,'').trim();
+    if(!name||name.length>60)continue;
+    out.set('sg:'+name.toLowerCase(),[name,'','Suggested poke','poke']);
+   }
+  }
+  return out;
+ };
+ F.pokes=async(n)=>{
+  const ok=await waitFor(()=>[...document.querySelectorAll('button')].some(b=>/^poke( back)?$/i.test(clean(b.innerText||''))),12000);
+  if(!ok)return {rows:[],note:'no pokes'};
+  await sleep(600);
+  const rows=await gather(n,()=>[...F.pokeRows().entries()].map(([k,v])=>({k,v})),Math.min(120000,Math.max(25000,n*120)));
+  if(!rows.length)return {rows:[],note:'no pokes'};
+  return {rows:rows.map(r=>r.v)};
+ };
+ // a profile's match key: the path, except profile.php keeps its id —
+ // /profile.php on its own is every numeric profile at once, and
+ // matching it poked the wrong person (Codex review, PR #96).
+ F.pokeKey=(href)=>{
+  try{
+   const u=new URL(abs(href||''),location.href);
+   const pth=u.pathname.replace(/\/$/,'');
+   if(pth==='/profile.php'){const id=u.searchParams.get('id');if(id)return '/profile.php?id='+id;}
+   return pth;
+  }catch(_){return '';}
+ };
+ // find one poke row for a person: by profile key when the spec is a
+ // URL or path, else by exact name. Returns {name, via} or {err}.
+ F.pokeFind=(who)=>{
+  const w=String(who||'').trim();if(!w)return {err:'no person given'};
+  const specKey=F.pokeKey(w);
+  const cands=[];
+  for(const b of document.querySelectorAll('button')){
+   const label=clean(b.innerText||'');
+   if(!/^(poke back|poke)$/i.test(label))continue;
+   const row=F.pokeRow(b,label==='Poke back');if(!row)continue;
+   const a=row.querySelector('a[href]');
+   const key=a?F.pokeKey(a.href||a.getAttribute('href')||''):'';
+   const name=a?clean(a.innerText||''):clean(row.innerText||'').replace(/\n+/g,' ').replace(/^profile photo\s*/i,'').replace(/\s*poke$/i,'').trim();
+   if(name)cands.push({b,name,key,via:label,row});
+  }
+  let m=specKey?cands.filter(c=>c.key&&c.key===specKey):[];
+  if(!m.length)m=cands.filter(c=>c.name.toLowerCase()===w.toLowerCase());
+  if(!m.length)return {err:'no poke row for '+w};
+  if(m.length>1)return {err:'several poke rows match '+w};
+  return m[0];
+ };
+ // pokeFind with the page given time to work: goto returns before the
+ // rows render, and suggested rows only mount as the page scrolls —
+ // wait for the first rows, then scroll until the target mounts or
+ // the page stops growing.
+ F.pokeSearch=async(who)=>{
+  await waitFor(()=>[...document.querySelectorAll('button')].some(b=>/^poke( back)?$/i.test(clean(b.innerText||''))),12000);
+  let hit=F.pokeFind(who);
+  if(!hit.err)return hit;
+  let lastH=0,still=0;
+  for(let i=0;i<40;i++){
+   window.scrollBy(0,Math.max(600,innerHeight||600));
+   await sleep(500);
+   hit=F.pokeFind(who);
+   if(!hit.err)return hit;
+   const h=(document.documentElement&&document.documentElement.scrollHeight)||0;
+   if(h===lastH){if(++still>=3)break;}else{still=0;lastH=h;}
+  }
+  return hit;
+ };
+ // serializable view of pokeSearch for --dry: who would be poked
+ F.pokePeek=async(who)=>{const h=await F.pokeSearch(who);return h.err?{err:h.err}:{name:h.name,via:h.via};};
+ F.poke=async(who)=>{
+  const hit=await F.pokeSearch(who);
+  if(hit.err)return {err:hit.err};
+  const before=clean(hit.row.innerText||'');
+  hit.b.click();
+  const changed=await waitFor(()=>!document.contains(hit.b)||clean(hit.row.innerText||'')!==before,6000);
+  if(!changed)return {err:'the poke did not register for '+hit.name};
+  return {poked:hit.name,via:hit.via};
  };
  F.notifs=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
