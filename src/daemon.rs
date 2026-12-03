@@ -13,6 +13,8 @@ pub struct Out {
     tx: mpsc::UnboundedSender<Vec<u8>>,
     /// set when the client went away (Ctrl-C, timeout): mutating commands check it before the irreversible step
     cancelled: Arc<std::sync::atomic::AtomicBool>,
+    // An embedding app can manage browser selection itself.
+    pub no_auto_import: bool,
 }
 
 impl Out {
@@ -42,7 +44,14 @@ impl Out {
     pub fn channel() -> (Out, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        (Out { tx, cancelled }, rx)
+        (
+            Out {
+                tx,
+                cancelled,
+                no_auto_import: false,
+            },
+            rx,
+        )
     }
 }
 
@@ -197,9 +206,13 @@ async fn handle_inner(d: &Arc<Daemon>, stream: crate::ipc::ServerStream) {
         });
     }
     let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let out = Out { tx, cancelled };
-    let writer = tokio::spawn(write_frames(rx, w));
     let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+    let out = Out {
+        tx,
+        cancelled,
+        no_auto_import: req["no_auto_import"].as_bool().unwrap_or(false),
+    };
+    let writer = tokio::spawn(write_frames(rx, w));
     // Windows has no peer credentials: the request must carry the per-daemon secret
     if let Some(want) = &d.token
         && req["token"].as_str() != Some(want.as_str())
@@ -289,10 +302,7 @@ async fn batch(d: &Arc<Daemon>, lines: &[String], cwd: &str, out: &Out) -> u8 {
     for l in lines {
         let argv = crate::proto::shlex(l);
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let sub = Out {
-            tx,
-            cancelled: out.cancelled.clone(),
-        };
+        let sub = Out { tx, ..out.clone() };
         let (d, cwd, live) = (d.clone(), cwd.to_string(), out.clone());
         handles.push(tokio::spawn(async move {
             // stdout is grouped per command; stderr (Allow-click / checkbox instructions) goes out at once
