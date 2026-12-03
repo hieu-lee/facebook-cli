@@ -1,6 +1,6 @@
 [package]
 name = "fb"
-version = "0.1.5-blindfb.109"
+version = "0.1.5-blindfb.110"
 edition = "2024"
 description = "Facebook + Messenger CLI for LLM agents, driving your logged-in Chrome"
 license = "MIT"
