@@ -7,11 +7,12 @@
  // canonical path; keeps the query only where it identifies the target (profile.php?id=, permalink.php?story_fbid=&id=, photo?fbid=)
  const stripQ=h=>{const c=canon(h);return c.includes('?')?c:(c.replace(/\/$/,'')||'/');};
  // scroll the page until `collect()` yields n rows or growth stalls
- const gather=async(n,collect,ms=25000,sc=null,progress=null,finalize=null,order=null)=>{
+ const gather=async(n,collect,ms=25000,sc=null,progress=null,finalize=null,order=null,done=null)=>{
   const t0=Date.now();let last=0,stall=0;const map=new Map();
   while(Date.now()-t0<ms){
    for(const r of collect(map))if(!map.has(r.k))map.set(r.k,r);
    if(map.size>=n)break;
+   if(done&&done())break;
    const current=progress?progress():map.size;
    if(current===last){if(++stall>=14)break;}else{stall=0;last=current;}
    const el=typeof sc==='function'?sc():sc;
@@ -202,7 +203,7 @@
    if(bottom&&signature===lastSignature)bottomSince??=Date.now();else bottomSince=null;
    lastSignature=signature;
    return out;
-  });
+  },25000,null,null,null,null,()=>bottomSince!==null&&Date.now()-bottomSince>=2500);
   return {rows:rows.map(r=>r.v),complete:!!listRoot&&listRoot.isConnected&&main()?.contains(listRoot)&&friendRoot()===listRoot&&hasCards&&!unparsed.size&&rows.length<n&&bottomSince!==null&&Date.now()-bottomSince>=2500&&!(listRoot||main())?.querySelector('[aria-busy="true"],[role=progressbar]')};
  };
  const linkShown=a=>{const s=getComputedStyle(a);return s.visibility==='visible'&&(a.getClientRects().length>0||s.display==='contents'&&!!clean(a.innerText))};
@@ -273,7 +274,9 @@
   return {rows:rows.map(r=>r.v)};
  };
  F.profile=async(n)=>{
-  const m=await waitFor(()=>{const m=main();return m&&m.querySelector('[role=tablist]')&&m},15000);
+  // A profile header (h1) is enough: some profile layouts never mount a
+  // [role=tablist], and everything below already tolerates a missing one.
+  const m=await waitFor(()=>{const m=main();return m&&(m.querySelector('[role=tablist]')||m.querySelector('h1'))&&m},15000);
   if(!m)return {err:'profile not found / not accessible'};
   await sleep(700);
   const lines=[];
