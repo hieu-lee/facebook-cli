@@ -1303,6 +1303,66 @@ console.log('js removed-newest ok');
   await assert.rejects(F5.focusComposer(), /dialog blocks input/);
   console.log('js focusComposer hidden dialog ok');
 
+  // focusComposer: a dismissible prompt over the thread is closed, then the composer takes focus
+  // (live 2026-12-05: sends died with "Messenger dialog blocks input" / "no composer")
+  {
+    let dismissed = false;
+    const notNow = { isConnected: true, getClientRects: () => [{}], innerText: 'Not now', getAttribute: () => null,
+      click() { dismissed = true; prompt.rects = 0; } };
+    const prompt = { isConnected: true, rects: 1, getClientRects() { return { length: this.rects }; }, innerText: 'Get notified',
+      getAttribute: () => null, contains: () => false,
+      querySelector: () => null, querySelectorAll: s => (s.includes('button') ? [notNow] : []) };
+    global.document = { activeElement: null, querySelectorAll: s => (s === '[role=dialog]' ? [prompt] : []),
+      querySelector: s => (s.includes('textbox') ? tb : null) };
+    assert.strictEqual(await F5.focusComposer(), true);
+    assert.strictEqual(dismissed, true, 'the prompt was dismissed instead of blocking the send');
+    console.log('js focusComposer dismisses prompt ok');
+  }
+
+  // focusComposer: a dialog with a field of its own is never auto-answered, and the error names it
+  {
+    let continued = false;
+    const cont = { isConnected: true, getClientRects: () => [{}], innerText: 'Continue', getAttribute: () => null,
+      click() { continued = true; } };
+    const pinDlg = { isConnected: true, getClientRects: () => [{}], innerText: 'Enter your PIN to restore',
+      getAttribute: n => (n === 'aria-label' ? 'Enter your PIN' : null), contains: () => false,
+      querySelector: s => (s.includes('input') ? {} : null), querySelectorAll: s => (s.includes('button') ? [cont] : []) };
+    global.document = { activeElement: null, querySelectorAll: s => (s === '[role=dialog]' ? [pinDlg] : []),
+      querySelector: s => (s.includes('textbox') ? tb : null) };
+    await assert.rejects(F5.focusComposer(), /dialog "Enter your PIN"/);
+    assert.strictEqual(continued, false, 'a dialog with an input keeps its Continue unpressed');
+    console.log('js focusComposer names a field dialog ok');
+  }
+
+  // focusComposer: the secured-chat notice shown as a modal gets its own Continue pressed
+  {
+    class El {}
+    global.Element = El;
+    class Btn extends El {
+      constructor() { super(); this.isConnected = true; this.clicked = false; }
+      getClientRects() { return [{}]; }
+      getAttribute() { return null; }
+      matches(s) { return s === '[role=button]'; }
+      click() { this.clicked = true; notice.rects = 0; }
+    }
+    const contBtn = new Btn();
+    const Notice = function Notice() {};
+    const notice = { isConnected: true, rects: 1, getClientRects() { return { length: this.rects }; }, innerText: 'This chat is now secured',
+      getAttribute: () => null, contains: e => e === contBtn,
+      querySelector: () => null, querySelectorAll: () => [] };
+    const fiber = { type: Notice, sibling: null, child: { stateNode: contBtn, sibling: null, child: null } };
+    const mount = {}; mount['__reactContainer$test'] = { sibling: null, child: fiber };
+    global.require = () => ({ modulesMap: { 'MWDefaultE2eeThreadBlockedComposer.react': { defaultExport: Notice } } });
+    global.document = { activeElement: null,
+      querySelectorAll: s => (s === '[role=dialog]' ? [notice] : s === '[id^=mount_]' ? [mount] : []),
+      querySelector: s => (s.includes('textbox') ? tb : null) };
+    assert.strictEqual(await F5.focusComposer(), true);
+    assert.strictEqual(contBtn.clicked, true, 'the modal secured-chat Continue was pressed');
+    delete global.require;
+    delete global.Element;
+    console.log('js focusComposer modal secured-chat notice ok');
+  }
+
   // Regression (BlindFB #24): archiveChat/deleteChat/chatMembers live in the
   // unsend IIFE, which never destructured dismissRestore or scroller — every
   // archive/delete call threw "ReferenceError: dismissRestore is not defined"

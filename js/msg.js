@@ -275,6 +275,21 @@
  };
  // Facebook keeps closed panels (the Notifications jewel) mounted as hidden [role=dialog]: only a shown one blocks.
  const openDialog=()=>[...document.querySelectorAll('[role=dialog]')].some(F.visible);
+ const shownDialog=()=>[...document.querySelectorAll('[role=dialog]')].find(F.visible)||null;
+ // Name a blocking dialog by labels only (heading + button labels, never body text: a dialog can hold a draft).
+ const dialogInfo=d=>{
+  if(!d)return '';
+  const head=d.querySelector?d.querySelector('[role=heading],h1,h2,h3'):null;
+  const title=clean((d.getAttribute&&d.getAttribute('aria-label'))||(head&&head.innerText)||'').slice(0,60);
+  const labels=d.querySelectorAll?[...new Set([...d.querySelectorAll('[role=button],button')].filter(F.visible).map(b=>clean(b.getAttribute('aria-label')||b.innerText||'').slice(0,30)).filter(Boolean))].slice(0,8):[];
+  return ` (dialog "${title||'untitled'}", buttons: ${labels.join(' | ')||'none'})`;
+ };
+ const dialogError=()=>Error('Messenger dialog blocks input'+dialogInfo(shownDialog())+'; inspect with `fb page`');
+ // Buttons that only ever dismiss or defer a prompt. NEVER a primary action (Continue, Turn on,
+ // Allow, Delete, Send): pressing one could decline a chat restore, grant a permission, or confirm
+ // something destructive. Continue is pressed only for the component-identified secured-chat
+ // notice in clearDialogs, exactly as in focusComposer's footer case.
+ const DISMISS=/^(Close|Not now|Cancel|Remind me later|Skip|Got it|OK|Dismiss|Đóng|Hủy|Không phải bây giờ|Annuler|Fermer|Plus tard|Cancelar|Fechar|Agora não|Schließen|Später|Cerrar|Más tarde|Chiudi|Più tardi|Sluiten|Later|Zamknij|Później|Zavřít|Později|Zavrieť|Neskôr|Kapat|İptal|Daha sonra|Закрыть|Отмена|Позже|Закрити|Скасувати|Пізніше|Stäng|Avbryt|Senare|Lukk|Avbryt|Senere|Luk|Annuller|Sulje|Peruuta|Myöhemmin)$/i;
  // A one-to-one chat Facebook moved to end-to-end encryption keeps its old thread, read-only: in place of
  // the composer, MWDefaultE2eeThreadBlockedComposer shows "This chat is now secured..." and one Continue
  // button that opens the secure chat with the same person. Found by component, not by its words: a blocked
@@ -295,15 +310,47 @@
   return null;
  };
  F.e2eeContinue=e2eeContinue;
+ // Clear whatever prompt Facebook puts over a thread before typing (live 2026-12-05: sends died
+ // with "Messenger dialog blocks input" and with "no composer" when the prompt landed mid-wait and
+ // trapped the focus). Two kinds are safe to clear: the secured-chat notice shown as a modal (its
+ // Continue is the blocked composer's own button, component-identified above, never word-matched),
+ // and a prompt a DISMISS button closes. A dialog with a field of its own (a PIN, a recipient
+ // search, a composer) is never auto-answered; it stays up and dialogError names it.
+ const clearDialogs=async()=>{
+  for(let round=0;round<4;round++){
+   const d=shownDialog();
+   if(!d)return true;
+   const cont=e2eeContinue();
+   if(cont&&d.contains&&d.contains(cont)){cont.click();await waitFor(()=>!shownDialog(),6000,100);continue;}
+   if(d.querySelector&&d.querySelector('input,textarea,[role=textbox],[contenteditable=true]'))return false;
+   const b=d.querySelectorAll?[...d.querySelectorAll('[role=button],button')].filter(F.visible).find(b=>DISMISS.test(clean(b.getAttribute('aria-label')||b.innerText||''))):null;
+   if(!b)return false;
+   b.click();
+   await waitFor(()=>!shownDialog(),4000,100);
+  }
+  return !shownDialog();
+ };
+ F.clearDialogs=clearDialogs;
  F.focusComposer=async()=>{
   await dismissRestore();
-  if(openDialog())throw Error('Messenger dialog blocks input; inspect with `fb page`');
+  if(!await clearDialogs())throw dialogError();
   const box=()=>document.querySelector('[role=textbox][contenteditable=true]');
-  let tb=await waitFor(()=>box()||e2eeContinue(),8000,100);
+  let tb=null,cleared=false;
+  // a prompt can also land while the thread settles: re-check between waits instead of typing under it;
+  // a cleared secured-chat notice gets the long wait, its secure chat is still opening
+  for(let round=0;round<3&&!tb;round++){
+   tb=await waitFor(()=>box()||e2eeContinue(),round?(cleared?15000:3000):8000,100);
+   if(!tb&&shownDialog()){if(!await clearDialogs())throw dialogError();cleared=true;}
+  }
   // a chat Facebook moved to end-to-end encryption: its Continue opens the secure chat with the same person
   if(tb&&tb!==box()){F.press(tb);tb=await waitFor(box,15000,100);}
-  if(!tb)return false;
+  if(!tb){
+   if(shownDialog())throw dialogError();
+   return false;
+  }
   tb.focus();
+  // focus that did not stick because a prompt holds it is that prompt's fault, not a missing composer
+  if(document.activeElement!==tb&&shownDialog())throw dialogError();
   return document.activeElement===tb;
  };
  F.composerMatches=text=>{const tb=document.querySelector('[role=textbox][contenteditable=true]');return !!tb&&document.activeElement===tb&&!openDialog()&&clean(tb.innerText)===clean(text)};
