@@ -272,6 +272,42 @@ console.log('js removed-newest ok');
   assert.strictEqual(load([hidden, shown], true).composerMatches('hi'), false);
   console.log('js composer dialog ok');
 
+  // composer focus: a dismissible prompt over the thread is closed, then the composer takes focus;
+  // a dialog with a field of its own is never auto-answered, and the error names it
+  const load2 = dlg => {
+    const box = { focus() { global.document.activeElement = box; }, innerText: 'hi' };
+    const F2 = { ...F, dismissRestore: async () => true, waitFor: async f => f() };
+    global.window = { __fb: F2 };
+    global.document = {
+      activeElement: null,
+      querySelectorAll: sel => (sel === '[role=dialog]' ? [dlg] : []),
+      querySelector: sel => (sel === '[role=textbox][contenteditable=true]' ? box : null),
+    };
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    return F2;
+  };
+  {
+    let dismissed = false;
+    const notNow = { isConnected: true, getClientRects: () => [{}], innerText: 'Not now', getAttribute: () => null,
+      click() { dismissed = true; prompt.getClientRects = () => []; } };
+    const prompt = { isConnected: true, getClientRects: () => [{}], innerText: 'Get notified', getAttribute: () => null,
+      querySelector: () => null, querySelectorAll: sel => (sel.includes('button') ? [notNow] : []) };
+    assert.strictEqual(await load2(prompt).focusComposer(), true);
+    assert.strictEqual(dismissed, true, 'the prompt was dismissed instead of blocking the send');
+  }
+  {
+    let continued = false;
+    const cont = { isConnected: true, getClientRects: () => [{}], innerText: 'Continue', getAttribute: () => null,
+      click() { continued = true; } };
+    const pinDlg = { isConnected: true, getClientRects: () => [{}], innerText: 'Enter your PIN to restore',
+      getAttribute: n => (n === 'aria-label' ? 'Enter your PIN' : null),
+      querySelector: sel => (sel.includes('input') ? {} : null),
+      querySelectorAll: sel => (sel.includes('button') ? [cont] : []) };
+    await assert.rejects(load2(pinDlg).focusComposer(), /dialog "Enter your PIN"/);
+    assert.strictEqual(continued, false, 'a dialog with an input keeps its Continue unpressed');
+  }
+  console.log('js composer dialog clearing ok');
+
   // profile -> verified thread: a settings menu whose links load late is already open and must not be
   // pressed again (that closes it); a Message press made before hydration is ignored and repeated
   const pt = fs.readFileSync(path.join(__dirname, '../js/profile-thread.js'), 'utf8');
