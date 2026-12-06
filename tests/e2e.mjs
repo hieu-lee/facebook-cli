@@ -817,8 +817,8 @@ try{
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.lastReplyTo))'),'Earlier message');
  });
  await check('exact Messenger reply follows message IDs across duplicate text',async()=>{
-  const previous=await evaluate('JSON.stringify(Object.fromEntries(["restored","messages","lastReplyId","lastReplyTo"].map(k=>[k,localStorage.getItem(k)])))');
-  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["same message","same message"]);JSON.stringify(true)');
+  const previous=await evaluate('JSON.stringify(Object.fromEntries(["restored","messages","reactions","lastReplyId","lastReplyTo"].map(k=>[k,localStorage.getItem(k)])))');
+  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["same message","same message"]);localStorage.removeItem("reactions");JSON.stringify(true)');
   try{
    const ids=await fb('read','42','--ids','-n','2');
    assert.match(ids,/^id\tm0\t.*same message$/m);
