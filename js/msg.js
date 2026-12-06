@@ -14,7 +14,7 @@
   if(!att.length)for(const l of a.querySelectorAll('a[href*="/messenger_media"],a[download],a[href*="attachment"]'))att.push('file');
   const re=[];
   for(const l of labels){const r=/^(\d+)[^;]*?(\S+);/.exec(l);if(r&&/emoji|cảm xúc|reaction|réaction/i.test(l))re.push(r[2]+(+r[1]>1?r[1]:''));}
-  const idEl=a.querySelector('[data-message-id]');
+  const idEl=a.matches('[data-message-id]')?a:[...a.querySelectorAll('[data-message-id]')].find(e=>e.closest('[role=article]')===a);
   return {id:idEl?idEl.getAttribute('data-message-id'):'',t,from:mine===true?'me':sender,sender,mine,text,att:[...new Set(att)].join(','),re:re.join('')};
  };
  window.__fb.parseMessage=parseArticle;
@@ -563,18 +563,46 @@
   if(!ok)return 'the reaction did not land on the message';
   return{text:'reacted '+emoji+' to '+(t.m.sender||'a message')+': '+(t.m.text||'['+(t.m.att||'attachment')+']')};
  };
+ const messagesWithId=(log,id)=>[...log.querySelectorAll('[role=article]')]
+  .filter(a=>!a.parentElement?.closest('[role=article]')&&F.parseMessage(a,log).id===id);
+ const replyTargetById=async(log,id)=>{
+  if(!await F.settleBottom(log,3,300))return{err:'could not reach the newest messages; nothing was changed'};
+  let oldest,lastId,stable=0;
+  // shortcut: bounded history search, add an explicit history limit if callers need older messages
+  for(let i=0;i<60;i++){
+   const matches=messagesWithId(log,id);
+   if(matches.length>1)return{err:'multiple messages have that ID; nothing was changed'};
+   if(matches.length===1)return{a:matches[0],m:F.parseMessage(matches[0],log)};
+   const first=log.querySelectorAll('[role=article]')[0];
+   const firstId=first&&F.parseMessage(first,log).id;
+   if(first===oldest&&firstId===lastId){if(++stable>=4)break;}else stable=0;
+   oldest=first;lastId=firstId;
+   const sc=F.scroller(log);
+   if(sc)sc.scrollTop=0;else window.scrollTo(0,0);
+   await sleep(300);
+  }
+  return{err:'message ID not found in loaded history; nothing was changed'};
+ };
  // Arm a reply: the message's toolbar Reply button makes Messenger quote
  // it above the composer; the caller then sends the reply text normally.
- F.msgReplyOpen=async(match,nth=0)=>{
-  const t=await F.msgTarget(match,nth);
+ F.msgReplyOpen=async(match,nth=0,id=null)=>{
+  const log=document.querySelector('[role=log]');
+  if(!log)return 'no thread';
+  const t=id===null?await F.msgTarget(match,nth):await replyTargetById(log,id);
+  if(!t)return match?'no message contains that text':'no message found in this chat';
   if(t.err)return t.err;
   const btn=await F.msgToolbarBtn(t.a,/^reply|reply|trả lời|répondre/i);
   if(!btn)return 'no reply button on that message';
-  const log=document.querySelector('[role=log]');
+  const valid=()=>{
+   if(id===null)return true;
+   const matches=messagesWithId(log,id);
+   return document.querySelector('[role=log]')===log&&matches.length===1&&matches[0]===t.a&&btn.closest('[role=article]')===t.a;
+  };
+  if(!valid())return 'message changed while opening reply; nothing was changed';
   const quotes=()=>[...document.querySelectorAll('div,span')].filter(e=>!log.contains(e)&&!e.contains(log)&&e.children.length<4&&/replying to|đang trả lời|vous répondez/i.test(e.textContent||'')&&e.getBoundingClientRect().width>0);
   // only a quote that appears after our click counts: a sidebar preview or an earlier quote must not confirm it
   const had=new Set(quotes());
-  F.press(btn);
+  F.press(btn,{valid});
   const banner=await waitFor(()=>quotes().find(e=>!had.has(e))||null,4000,150);
   if(!banner)return 'the reply quote did not appear above the message box';
   return{text:'replying to '+(t.m.sender||'a message')+': '+(t.m.text||'['+(t.m.att||'attachment')+']')};

@@ -568,7 +568,7 @@ async fn open_thread(b: &std::sync::Arc<Browser>, t: &Tab, path: &str) -> Res<()
 }
 
 /// One output line of `read`: a date header or `time sender: text`.
-fn message_line(m: &Value) -> String {
+fn message_line(m: &Value, ids: bool) -> String {
     if let Some(dt) = m["d"].as_str() {
         return format!("# {dt}");
     }
@@ -581,20 +581,24 @@ fn message_line(m: &Value) -> String {
     if !re.is_empty() {
         text.push_str(&format!(" {{{re}}}"));
     }
-    format!(
+    let line = format!(
         "{} {}: {}",
         m["t"].as_str().unwrap_or(""),
         m["from"].as_str().unwrap_or("?"),
         text
-    )
+    );
+    match m["id"].as_str().filter(|id| ids && valid_message_id(id)) {
+        Some(id) => format!("id\t{id}\t{line}"),
+        None => line,
+    }
 }
 
 pub async fn read(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
-    let a = crate::ops::parse(args, &[], &[])?;
+    let a = crate::ops::parse(args, &[], &["ids"])?;
     let n = a.n.unwrap_or(20);
     let spec = a.pos.join(" ");
     if spec.is_empty() {
-        return Err("usage: read <chat> [-n N]".into());
+        return Err("usage: read <chat> [-n N] [--ids]".into());
     }
     let spec = spec.as_str();
     let b = d.browser(out).await?;
@@ -622,7 +626,7 @@ pub async fn read(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
             out.err("note: no messages loaded; the conversation is empty or Facebook has not rendered it (retry, or open the chat from the profile with `fb page`)\n");
         }
         for m in msgs {
-            out.line(message_line(m));
+            out.line(message_line(m, a.flag("ids")));
         }
         Ok(())
     }
@@ -720,17 +724,35 @@ async fn submit(
 
 /// `reply` is `send` that must quote a message: without a selector it would
 /// silently become an ordinary send, so refuse before any browser work.
-fn require_reply_selector(args: &[String]) -> Res<()> {
-    let a = crate::ops::parse(args, &["file", "img", "match", "nth"], &["dry", "fuzzy"])?;
-    if a.opt("match").is_none_or(|m| m.trim().is_empty()) {
-        return Err("usage: reply <chat> <text> --match text [--nth n] [--file path]...".into());
+fn parse_send_args(args: &[String], reply: bool) -> Res<crate::ops::Args> {
+    let a = crate::ops::parse(
+        args,
+        &["file", "img", "match", "nth", "message-id"],
+        &["dry", "fuzzy"],
+    )?;
+    let ids = a.opts_all("message-id");
+    if ids.len() > 1 {
+        return Err("only one --message-id may be specified".into());
     }
-    Ok(())
+    if let Some(id) = ids.first() {
+        if !valid_message_id(id) {
+            return Err("--message-id needs a nonblank ID without control characters".into());
+        }
+        if a.opt("match").is_some() || a.opt("nth").is_some() {
+            return Err("--message-id cannot be combined with --match or --nth".into());
+        }
+    } else if reply && a.opt("match").is_none_or(|m| m.trim().is_empty()) {
+        return Err("usage: reply <chat> <text> (--message-id ID | --match text [--nth n]) [--file path]...".into());
+    }
+    Ok(a)
+}
+
+fn valid_message_id(id: &str) -> bool {
+    !id.trim().is_empty() && !id.chars().any(char::is_control)
 }
 
 pub async fn reply(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> {
-    require_reply_selector(args)?;
-    send(d, args, cwd, out).await
+    send_message(d, parse_send_args(args, true)?, cwd, out).await
 }
 
 /// `--nth N`: which duplicate `--match` names, counting from the newest
@@ -746,7 +768,10 @@ fn nth_of(a: &crate::ops::Args) -> Res<usize> {
 }
 
 pub async fn send(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> {
-    let a = crate::ops::parse(args, &["file", "img", "match", "nth"], &["dry", "fuzzy"])?;
+    send_message(d, parse_send_args(args, false)?, cwd, out).await
+}
+
+async fn send_message(d: &Daemon, a: crate::ops::Args, cwd: &str, out: &Out) -> Res<()> {
     let nth = nth_of(&a)?;
     let dry = a.flag("dry");
     // `--img` is the older name of `--file`; both attach any file, in the order given. Only the
@@ -795,21 +820,26 @@ pub async fn send(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> 
             b.eval(&t, "window.__fb.clearDraft()").await?;
             return Ok(());
         }
-        // `fb reply` is send with --match: quote the matched message above
+        // `fb reply` quotes the selected message above
         // the composer first; everything after is the ordinary send path.
         // The quote rides on the first message submitted (a file, if any).
         let mut replied = String::new();
-        if let Some(m) = a.opt("match") {
-            let info = b
-                .eval(
-                    &t,
-                    &format!("window.__fb.msgReplyOpen({}, {})", json!(m), nth),
-                )
-                .await?;
-            match &info {
-                Value::String(e) => return Err(e.clone()),
-                v => replied = v["text"].as_str().unwrap_or("").to_string(),
+        let reply_js = if let Some(id) = a.opt("message-id") {
+            Some(format!("window.__fb.msgReplyOpen(null, 0, {})", json!(id)))
+        } else {
+            a.opt("match")
+                .map(|m| format!("window.__fb.msgReplyOpen({}, {})", json!(m), nth))
+        };
+        if let Some(js) = reply_js {
+            let info = b.eval(&t, &js).await?;
+            if let Some(e) = info.as_str() {
+                return Err(e.to_owned());
             }
+            replied = info["text"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .ok_or("could not confirm the reply quote; nothing was sent")?
+                .to_owned();
         }
         // One message per file, then the text: every step must show up as exactly its own new outgoing
         // message, so a missing attachment can never be confirmed by another message.
@@ -1379,32 +1409,35 @@ mod tests {
     }
 
     #[test]
-    fn reply_needs_a_nonblank_match_selector() {
+    fn reply_needs_one_valid_selector() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let usage = "usage: reply <chat> <text> --match text [--nth n] [--file path]...";
-        assert_eq!(
-            require_reply_selector(&args(&["42", "answer"])),
-            Err(usage.into())
-        );
-        assert_eq!(
-            require_reply_selector(&args(&["42", "answer", "--match", "  "])),
-            Err(usage.into())
-        );
-        assert_eq!(
-            require_reply_selector(&args(&["42", "answer", "--match=lunch"])),
-            Ok(())
-        );
+        let parse = |v: &[&str]| parse_send_args(&args(v), true);
+        assert!(parse(&["42", "answer"]).is_err());
+        assert!(parse(&["42", "answer", "--match", "  "]).is_err());
+        assert!(parse(&["42", "answer", "--match=lunch"]).is_ok());
+        assert!(parse(&["42", "answer", "--message-id", " "]).is_err());
+        assert!(parse(&["42", "answer", "--message-id", "m\t1"]).is_err());
+        assert!(parse(&["42", "answer", "--message-id=m1", "--message-id=m2"]).is_err());
+        assert!(parse(&["42", "answer", "--message-id=m1", "--match=lunch"]).is_err());
+        assert!(parse(&["42", "answer", "--message-id=m1", "--nth=0"]).is_err());
+        assert!(parse(&["42", "answer", "--message-id=mid.$abc:123"]).is_ok());
     }
 
     #[test]
     fn read_lines_show_dates_attachments_and_reactions() {
-        let line = |v: Value| message_line(&v);
+        let line = |v: Value| message_line(&v, false);
         assert_eq!(line(json!({"d": "Today"})), "# Today");
         assert_eq!(
             line(json!({"t": "10:00", "from": "me", "text": "a\nb", "att": "img", "re": "👍2"})),
             "10:00 me: [img] a ⏎ b {👍2}"
         );
         assert_eq!(line(json!({"att": "file"})), " ?: [file]");
+        assert_eq!(
+            message_line(&json!({"id": "m1", "t": "10:00", "from": "me", "text": "hello"}), true),
+            "id\tm1\t10:00 me: hello"
+        );
+        assert_eq!(message_line(&json!({"d": "Today", "id": "m1"}), true), "# Today");
+        assert_eq!(message_line(&json!({"att": "file"}), true), " ?: [file]");
     }
 
     /// A fake Chrome that records every `Runtime.evaluate` expression and answers `true`.

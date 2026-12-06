@@ -816,6 +816,23 @@ try{
   assert.match(await fb('read','42','-n','6'),/fixture reply text/);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.lastReplyTo))'),'Earlier message');
  });
+ await check('exact Messenger reply follows message IDs across duplicate text',async()=>{
+  const previous=await evaluate('JSON.stringify(Object.fromEntries(["restored","messages","lastReplyId","lastReplyTo"].map(k=>[k,localStorage.getItem(k)])))');
+  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["same message","same message"]);JSON.stringify(true)');
+  try{
+   const ids=await fb('read','42','--ids','-n','2');
+   assert.match(ids,/^id\tm0\t.*same message$/m);
+   assert.match(ids,/^id\tm1\t.*same message$/m);
+   assert.doesNotMatch(await fb('read','42','-n','2'),/^id\t/m);
+   await assert.rejects(()=>fb('reply','42','must not send','--message-id','missing'),/message ID not found/);
+   assert.deepEqual(await evaluate('localStorage.messages'),['same message','same message']);
+   assert.match(await fb('reply','42','exact fixture reply','--message-id','m0'),/^replied/);
+   assert.equal(await evaluate('localStorage.lastReplyId'),'m0');
+   assert.match(await fb('read','42','-n','1'),/exact fixture reply/);
+  }finally{
+   await evaluate(`for(const [k,v] of Object.entries(${JSON.stringify(previous)}))if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);JSON.stringify(true)`);
+  }
+ });
  await check('snapshot Unicode boundaries remain valid and bounded',async()=>{
   await fb('page','unicode','open','https://www.facebook.com/fixture');
   await fb('page','unicode','eval',`document.body.replaceChildren();const t=document.createElement('div');t.textContent='x'.repeat(1799)+'😀';const b=document.createElement('button');b.setAttribute('aria-label','x'.repeat(159)+'😀');const input=document.createElement('input');input.value='x'.repeat(119)+'😀';document.body.append(t,b,input);true`);
