@@ -77,10 +77,19 @@
     const addAuthor=(element,author)=>{
      if(!author)return;
      if(firstMessage&&(firstMessage.compareDocumentPosition(element)&Node.DOCUMENT_POSITION_FOLLOWING)){
-      /* repeated markers for the same source author are one attribution, not one block each */
-      if(sources.has(author))return;
-      blocks.set(element,author);
-      sources.add(author);
+      /* A shared-source heading only attributes the message that follows it. A heading with no
+         later message is part of the card's author header, as before: otherwise a shared source
+         listed in the header was dropped from the author line and left as a stray paragraph. */
+      const headsMessage=messages.some(m=>blocks.get(m)&&(element.compareDocumentPosition(m)&Node.DOCUMENT_POSITION_FOLLOWING));
+      if(headsMessage){
+       /* repeated markers for the same source author are one attribution, not one block each */
+       if(sources.has(author))return;
+       blocks.set(element,author);
+       sources.add(author);
+      }else{
+       outerAuthors.add(author);
+       if(!head.includes(author))head.push(author);
+      }
      }else{
       outerAuthors.add(author);
       if(!head.includes(author))head.push(author);
