@@ -77,6 +77,8 @@
     const addAuthor=(element,author)=>{
      if(!author)return;
      if(firstMessage&&(firstMessage.compareDocumentPosition(element)&Node.DOCUMENT_POSITION_FOLLOWING)){
+      /* repeated markers for the same source author are one attribution, not one block each */
+      if(sources.has(author))return;
       blocks.set(element,author);
       sources.add(author);
      }else{
@@ -91,7 +93,7 @@
     /* The shared header can be an unmarked linked heading instead. */
     for(const h of u.querySelectorAll('h2,h3,h4,h5,h6')){
      const a=h.querySelector('a[href]');
-     if(!a||!window.__fb.visible(h)||h.closest('blockquote,[data-ad-rendering-role=profile_name],[data-ad-rendering-role=story_message]')||h.querySelector('[data-ad-rendering-role=profile_name]')||(reactions&&!(h.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
+     if(!a||!window.__fb.visible(h)||h.closest('blockquote,[data-ad-rendering-role=profile_name],[data-ad-rendering-role=story_message],[data-ad-rendering-role=title],[data-ad-rendering-role=description]')||h.querySelector('[data-ad-rendering-role=profile_name]')||(reactions&&!(h.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
      addAuthor(h,shortBadge(clean(a.innerText)));
     }
     const msg=g(u,'story_message');
@@ -124,9 +126,12 @@
   },
   async expand(){
    const pending=[];
+   /* nested message blocks share their controls: press each button once, or a toggle undoes itself */
+   const pressed=new Set();
    for(const card of postCards()){
     for(const msg of msgs(card))for(const b of more(msg)){
-     pending.push(msg);window.__fb.press(b);
+     if(pressed.has(b))continue;
+     pressed.add(b);pending.push(msg);window.__fb.press(b);
     }
    }
    // Expand the whole batch together; never cache a card while its text is still collapsed.
