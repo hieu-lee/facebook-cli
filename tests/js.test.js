@@ -12,6 +12,89 @@ const src = fs.readFileSync(path.join(__dirname, '../js/lib.js'), 'utf8');
 new Function(src).call(global.window);
 const F = global.window.__fb;
 
+(async () => {
+  const vm = require('vm');
+  const time = {getAttribute: () => '/sharer/posts/123'};
+  const sharer = {innerText: 'Sharer', closest: () => null, querySelector: () => null};
+  const own = {text: 'My comment', querySelectorAll: () => []};
+  const source = {innerText: 'Source', closest: () => null};
+  const original = {text: 'Original caption', querySelectorAll: () => []};
+  const order = [sharer, own, source, original];
+  for (const element of order) {
+    element.compareDocumentPosition = other => order.indexOf(element) < order.indexOf(other) ? 4 : 2;
+  }
+  const card = {
+    getAttribute: () => null,
+    querySelector: selector => selector.includes('profile_name') ? sharer : selector.includes('story_message') ? own : null,
+    querySelectorAll: selector => selector === 'a[href]' ? [time] :
+      selector.includes('profile_name') ? [sharer, source] : selector.includes('story_message') ? [own, original] : [],
+  };
+  const window = {__fb: {...F, postCards: () => [card], postText: element => element.text,
+    vtext: () => ['Sharer', 'Source', '1h'], num: () => '0', visible: () => true}};
+  const document = {createTreeWalker: () => ({nextNode: () => null})};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8'),
+    {window, document, Node: {DOCUMENT_POSITION_FOLLOWING: 4}, NodeFilter: {SHOW_TEXT: 4}, URL, location: global.location});
+  const [post] = await window.__fbFeed.step();
+  assert.strictEqual(post.author, 'Sharer');
+  assert.strictEqual(post.text, 'My comment.\n\nSource.\n\nOriginal caption');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+
+// Repeated profile_name markers for one source author emit a single attribution block.
+(async () => {
+  const vm = require('vm');
+  const time = {getAttribute: () => '/sharer/posts/124'};
+  const sharer = {innerText: 'Sharer', closest: () => null, querySelector: () => null};
+  const own = {text: 'My comment', querySelectorAll: () => []};
+  const sourceA = {innerText: 'Source', closest: () => null};
+  const sourceB = {innerText: 'Source', closest: () => null};
+  const original = {text: 'Original caption', querySelectorAll: () => []};
+  const order = [sharer, own, sourceA, sourceB, original];
+  for (const element of order) {
+    element.compareDocumentPosition = other => order.indexOf(element) < order.indexOf(other) ? 4 : 2;
+  }
+  const card = {
+    getAttribute: () => null,
+    querySelector: selector => selector.includes('profile_name') ? sharer : selector.includes('story_message') ? own : null,
+    querySelectorAll: selector => selector === 'a[href]' ? [time] :
+      selector.includes('profile_name') ? [sharer, sourceA, sourceB] : selector.includes('story_message') ? [own, original] : [],
+  };
+  const window = {__fb: {...F, postCards: () => [card], postText: element => element.text,
+    vtext: () => ['Sharer', 'Source', '1h'], num: () => '0', visible: () => true}};
+  const document = {createTreeWalker: () => ({nextNode: () => null})};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8'),
+    {window, document, Node: {DOCUMENT_POSITION_FOLLOWING: 4}, NodeFilter: {SHOW_TEXT: 4}, URL, location: global.location});
+  const [post] = await window.__fbFeed.step();
+  assert.strictEqual(post.text, 'My comment.\n\nSource.\n\nOriginal caption');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+
+// A shared-source heading with no later message stays in the author line: it is part of the
+// card header, not an attribution for a caption that does not exist.
+(async () => {
+  const vm = require('vm');
+  const time = {getAttribute: () => '/fixture/posts/100'};
+  const sharer = {innerText: 'Fixture User', closest: () => null, querySelector: () => null};
+  const own = {text: 'Existing profile post', querySelectorAll: () => []};
+  const source = {innerText: 'Doughnut Love', closest: () => null};
+  const order = [sharer, own, source];
+  for (const element of order) {
+    element.compareDocumentPosition = other => order.indexOf(element) < order.indexOf(other) ? 4 : 2;
+  }
+  const card = {
+    getAttribute: () => null,
+    querySelector: selector => selector.includes('profile_name') ? sharer : selector.includes('story_message') ? own : null,
+    querySelectorAll: selector => selector === 'a[href]' ? [time] :
+      selector.includes('profile_name') ? [sharer, source] : selector.includes('story_message') ? [own] : [],
+  };
+  const window = {__fb: {...F, postCards: () => [card], postText: element => element.text,
+    vtext: () => ['Fixture User', 'Just now'], num: () => '0', visible: () => true}};
+  const document = {createTreeWalker: () => ({nextNode: () => null})};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8'),
+    {window, document, Node: {DOCUMENT_POSITION_FOLLOWING: 4}, NodeFilter: {SHOW_TEXT: 4}, URL, location: global.location});
+  const [post] = await window.__fbFeed.step();
+  assert.strictEqual(post.author, 'Fixture User / Doughnut Love');
+  assert.strictEqual(post.text, 'Existing profile post');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+
 // Composer timeouts use an immediate waitFor so every failure state is checked without a minute's delay.
 (async () => {
   const vm = require('vm');

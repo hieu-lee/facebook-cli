@@ -13,11 +13,11 @@
  const timeLink=u=>[...u.querySelectorAll('a[href]')].find(a=>/^(\?|.*(?:\/posts\/|story_fbid|\/permalink))/.test(a.getAttribute('href')));
  const g=(u,r)=>u.querySelector('[data-ad-rendering-role='+r+']');
  const more=msg=>msg?[...msg.querySelectorAll('[role=button],button')].filter(b=>window.__fb.visible(b)&&/^(See more|Xem thêm|Voir plus|Afficher la suite)$/i.test(clean(b.innerText))):[];
- const render=u=>[u.getAttribute('aria-posinset')||'',g(u,'profile_name')?.innerText||'',g(u,'profile_name')?.querySelector('a')?.getAttribute('href')||'',postText(g(u,'story_message')),attached(u),timeLink(u)?.innerText||''].join('\0');
+ const render=u=>[u.getAttribute('aria-posinset')||'',g(u,'profile_name')?.innerText||'',g(u,'profile_name')?.querySelector('a')?.getAttribute('href')||'',msgs(u).map(postText).join('\0'),attached(u),timeLink(u)?.innerText||''].join('\0');
  const POST=/\/posts\/|pfbid|\/permalink|story_fbid|multi_permalinks|\/videos\/|\/reel\/|\/photo\/?\?fbid/;
  /* which post a card shows: position, author and text; its time and links fill in later and would
     make the same post look new, while the position tells a recycled card's new post from the old */
- const key=u=>{const a=g(u,'profile_name')?.querySelector('a');let p='';try{const l=a&&new URL(a.getAttribute('href'),location.href);p=l?l.pathname+(l.searchParams.get('id')||''):''}catch(e){}return (u.getAttribute('aria-posinset')||'')+'\0'+p+'\0'+postText(g(u,'story_message'))};
+ const key=u=>{const a=g(u,'profile_name')?.querySelector('a');let p='';try{const l=a&&new URL(a.getAttribute('href'),location.href);p=l?l.pathname+(l.searchParams.get('id')||''):''}catch(e){}return (u.getAttribute('aria-posinset')||'')+'\0'+p+'\0'+msgs(u).map(postText).join('\0')};
  /* the permalink a timestamp link has revealed, else '' */
  const permalink=a=>{const h=a?.getAttribute('href')||'';return !/^\?/.test(h)&&POST.test(h)&&!/comment_id/.test(h)?canon(h):''};
  /* a card is read again when its content changed or its revealed permalink became another one:
@@ -26,6 +26,8 @@
  const linkId=u=>permalink(timeLink(u));
  const unread=u=>{const s=seen.get(u);if(!s)return true;const l=linkId(u);if(s.k!==key(u)||(s.l&&s.l!==l))return true;s.l=l;return false};
  const mark=u=>seen.set(u,{k:key(u),l:linkId(u)});
+ /* every message block of a card: a shared post's own text, then the original post's */
+ const msgs=u=>[...u.querySelectorAll('[data-ad-rendering-role=story_message]')].filter(m=>window.__fb.visible(m));
  /* a share or reel without a message of its own: its attachment title, else a photo description.
     Attachment fields can hold scrambled single-word tokens instead of text, so require a space. */
  const attached=u=>{
@@ -43,7 +45,7 @@
    for(const u of postCards()){
     const name=g(u,'profile_name');
     if(!name)continue;
-    if(more(g(u,'story_message')).length)continue;
+    if(msgs(u).some(m=>more(m).length))continue;
     /* skip read cards before any waiting: ads never reveal, so waiting on every mounted card
        each step made one page of posts take a minute */
     if(!unread(u))continue;
@@ -67,9 +69,41 @@
     const head=ch.slice(0,ti>=0?ti:(dot>0?dot:1)).filter(c=>c!=='·'&&c.length>1).map(shortBadge);
     /* Shared-source headers follow the first timestamp; comments follow the post's reactions. */
     const reactions=g(u,'like_button');
+    const messages=msgs(u).filter(m=>!m.parentElement?.closest('[data-ad-rendering-role=story_message]'));
+    const blocks=new Map(messages.map(m=>[m,postText(m)]));
+    const firstMessage=messages.find(m=>blocks.get(m));
+    const outerAuthors=new Set();
+    const sources=new Set();
+    const addAuthor=(element,author)=>{
+     if(!author)return;
+     if(firstMessage&&(firstMessage.compareDocumentPosition(element)&Node.DOCUMENT_POSITION_FOLLOWING)){
+      /* A shared-source heading only attributes the message that follows it. A heading with no
+         later message is part of the card's author header, as before: otherwise a shared source
+         listed in the header was dropped from the author line and left as a stray paragraph. */
+      const headsMessage=messages.some(m=>blocks.get(m)&&(element.compareDocumentPosition(m)&Node.DOCUMENT_POSITION_FOLLOWING));
+      if(headsMessage){
+       /* repeated markers for the same source author are one attribution, not one block each */
+       if(sources.has(author))return;
+       blocks.set(element,author);
+       sources.add(author);
+      }else{
+       outerAuthors.add(author);
+       if(!head.includes(author))head.push(author);
+      }
+     }else{
+      outerAuthors.add(author);
+      if(!head.includes(author))head.push(author);
+     }
+    };
     for(const profile of u.querySelectorAll('[data-ad-rendering-role=profile_name]')){
-     if(!window.__fb.visible(profile)||profile.closest('blockquote')||(reactions&&!(profile.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
-     const author=shortBadge(clean(profile.innerText));if(author&&!head.includes(author))head.push(author);
+     if(!window.__fb.visible(profile)||profile.closest('blockquote,[data-ad-rendering-role=story_message]')||(reactions&&!(profile.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
+     addAuthor(profile,shortBadge(clean(profile.innerText)));
+    }
+    /* The shared header can be an unmarked linked heading instead. */
+    for(const h of u.querySelectorAll('h2,h3,h4,h5,h6')){
+     const a=h.querySelector('a[href]');
+     if(!a||!window.__fb.visible(h)||h.closest('blockquote,[data-ad-rendering-role=profile_name],[data-ad-rendering-role=story_message],[data-ad-rendering-role=title],[data-ad-rendering-role=description]')||h.querySelector('[data-ad-rendering-role=profile_name]')||(reactions&&!(h.compareDocumentPosition(reactions)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
+     addAuthor(h,shortBadge(clean(a.innerText)));
     }
     const msg=g(u,'story_message');
     /* an unfilled card has no author or text yet: read it again once Facebook renders it */
@@ -80,7 +114,9 @@
     if(url)hover=null;
     else if(!hover){const tn=ti<0?null:timeNode(u,ch[ti]);if(tn){tn.parentElement.scrollIntoView({block:'center'});const rg=document.createRange();rg.selectNodeContents(tn);const r=rg.getBoundingClientRect();if(r.width>0)hover=[r.x+r.width/2,r.y+r.height/2];}}
     const alt=[...u.querySelectorAll('a[href]')].map(a=>a.getAttribute('href')).find(h=>POST.test(h)&&!/comment_id/.test(h));
-    out.push({pos,url,alt:alt?canon(alt):'',author:head.join(' / '),time:dt&&dt.text?dt.text:(ti<0?'':ch[ti]),text:postText(msg)||attached(u),
+    const author=head.filter(part=>!sources.has(part)||outerAuthors.has(part)).join(' / ');
+    const ordered=[...blocks].sort(([a],[b])=>a===b?0:a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1);
+    out.push({pos,url,alt:alt?canon(alt):'',author,time:dt&&dt.text?dt.text:(ti<0?'':ch[ti]),text:ordered.map(([,text])=>text).filter(Boolean).reduce((all,t)=>all?all+(/[.!?…:]$/.test(all)?'\n\n':'.\n\n')+t:t,'')||attached(u),
       r:num(g(u,'like_button')),c:num(g(u,'comment_button')),s:num(g(u,'share_button')),
       ad:ch.slice(0,12).some(c=>SPON.test(c)),hover});
     if(url||!hover)continue;
@@ -99,10 +135,12 @@
   },
   async expand(){
    const pending=[];
+   /* nested message blocks share their controls: press each button once, or a toggle undoes itself */
+   const pressed=new Set();
    for(const card of postCards()){
-    const msg=g(card,'story_message');if(!msg)continue;
-    for(const b of more(msg)){
-     pending.push(msg);window.__fb.press(b);
+    for(const msg of msgs(card))for(const b of more(msg)){
+     if(pressed.has(b))continue;
+     pressed.add(b);pending.push(msg);window.__fb.press(b);
     }
    }
    // Expand the whole batch together; never cache a card while its text is still collapsed.
