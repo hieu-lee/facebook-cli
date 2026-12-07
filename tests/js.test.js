@@ -631,3 +631,33 @@ console.log('js removed-newest ok');
   ]) assert.strictEqual(kindOf(href), kind, href);
   console.log('js search kinds ok');
 })();
+
+// savedItems: facebook.com/saved renders item cards, not feed story
+// cards, so the saved read parses the cards' own links and metadata.
+// Globals are restored afterwards: async suites above still use them.
+{
+  const prevDocument = global.document, prevLocation = global.location, prevWindow = global.window;
+  const postUrl = 'https://www.facebook.com/ARCHDisabilityLawCentre/posts/pfbid123';
+  const mkA = (href, text) => ({ href, getAttribute: n => (n === 'href' ? href : null), innerText: text, parentElement: null });
+  const thumb = mkA(postUrl, ''), title = mkA(postUrl, 'Hello saved world'), from = mkA(postUrl, "ARCH Disability Law Centre's post");
+  const coll = mkA('https://www.facebook.com/saved/?list_id=9', 'Hot pics');
+  const profile = mkA('https://www.facebook.com/ARCHDisabilityLawCentre', 'ARCH Disability Law Centre');
+  const card = {
+    innerText: "Hello saved world\nPost \u2022 Saved to Hot pics\nSaved from ARCH Disability Law Centre's post\nAdd to Collection",
+    querySelectorAll: () => [thumb, title, from, coll, profile],
+    querySelector: () => ({}),
+    parentElement: null,
+  };
+  thumb.parentElement = card; title.parentElement = card; from.parentElement = card;
+  const main = { querySelectorAll: () => [thumb, title, from, coll, profile], parentElement: null };
+  card.parentElement = main;
+  global.location = { href: 'https://www.facebook.com/saved', pathname: '/saved' };
+  global.document = { querySelector: s => (s === '[role=main]' ? main : null), querySelectorAll: () => [] };
+  global.window = { __fb: F };
+  new Function(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8')).call(global.window);
+  assert.deepStrictEqual(global.window.__fbFeed.savedItems(), [
+    { url: '/ARCHDisabilityLawCentre/posts/pfbid123', author: 'ARCH Disability Law Centre', kind: 'Post', text: 'Hello saved world' },
+  ]);
+  global.document = prevDocument; global.location = prevLocation; global.window = prevWindow;
+  console.log('js savedItems ok');
+}
