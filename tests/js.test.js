@@ -661,3 +661,37 @@ console.log('js removed-newest ok');
   global.document = prevDocument; global.location = prevLocation; global.window = prevWindow;
   console.log('js savedItems ok');
 }
+
+// A saved group post links its title as /groups/G/permalink/ID/ and its
+// "Saved from" line as /groups/G/posts/ID/ (live 2026-12-07): one row,
+// with the author, not two half rows. Its card's More button is found
+// for unsave, one level above the text card.
+{
+  const prevDocument = global.document, prevLocation = global.location, prevWindow = global.window;
+  const mkA = (href, text) => ({ href, getAttribute: n => (n === 'href' ? href : null), innerText: text, parentElement: null });
+  const title = mkA('https://www.facebook.com/groups/505/permalink/3624/', 'First skyscrapers in Vancouver');
+  const from = mkA('https://www.facebook.com/groups/505/posts/3624/', "Janet Lawrence's post");
+  const group = mkA('https://www.facebook.com/groups/505/', 'Vancouver History');
+  const links = [title, from, group];
+  const more = { role: 'more' };
+  const card = {
+    innerText: "First skyscrapers in Vancouver\nPost • Saved to Hot pics\nSaved from Janet Lawrence's post in Vancouver History\nAdd to Collection",
+    querySelectorAll: () => links,
+    querySelector: s => (s.includes('aria-haspopup') ? null : {}),
+    parentElement: null,
+  };
+  const row = { querySelectorAll: () => links, querySelector: s => (s.includes('aria-haspopup') ? more : {}), parentElement: null };
+  title.parentElement = card; from.parentElement = card; group.parentElement = card;
+  const main = { querySelectorAll: () => links, parentElement: null };
+  card.parentElement = row; row.parentElement = main;
+  global.location = { href: 'https://www.facebook.com/saved', pathname: '/saved' };
+  global.document = { querySelector: s => (s === '[role=main]' ? main : null), querySelectorAll: () => [] };
+  global.window = { __fb: F };
+  new Function(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8')).call(global.window);
+  assert.deepStrictEqual(global.window.__fbFeed.savedItems(), [
+    { url: '/groups/505/posts/3624/', author: 'Janet Lawrence', kind: 'Post', text: 'First skyscrapers in Vancouver' },
+  ]);
+  assert.strictEqual(global.window.__fbFeed.savedCards()[0].more, more);
+  global.document = prevDocument; global.location = prevLocation; global.window = prevWindow;
+  console.log('js saved group post ok');
+}

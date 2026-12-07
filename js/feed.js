@@ -1,5 +1,5 @@
 (()=>{
- const {TIME,SPON,shortBadge,vtext,num,postCards,postText,canon,waitFor,clean,profilePath}=window.__fb;
+ const {TIME,SPON,shortBadge,vtext,num,postCards,postText,canon,waitFor,clean,profilePath,visible}=window.__fb;
  let seen=new WeakMap();let seq=0,current=null;
  const timeNode=(u,tt)=>{const w=document.createTreeWalker(u,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode()){const t=n.nodeValue;if(!t||t.includes('\u034f')||n.parentElement.closest('blockquote'))continue;if(t.replace(/[\u200b-\u200f\u2060\ufeff]/g,'').trim()===tt)return n;}return null;};
  const decode=a=>{
@@ -15,6 +15,9 @@
  const more=msg=>msg?[...msg.querySelectorAll('[role=button],button')].filter(b=>window.__fb.visible(b)&&/^(See more|Xem thêm|Voir plus|Afficher la suite)$/i.test(clean(b.innerText))):[];
  const render=u=>[u.getAttribute('aria-posinset')||'',g(u,'profile_name')?.innerText||'',g(u,'profile_name')?.querySelector('a')?.getAttribute('href')||'',postText(g(u,'story_message')),attached(u),timeLink(u)?.innerText||''].join('\0');
  const POST=/\/posts\/|pfbid|\/permalink|story_fbid|multi_permalinks|\/videos\/|\/reel\/|\/photo\/?\?fbid/;
+ /* a saved item's key: Saved links one group post both as
+    /groups/G/permalink/ID/ and /groups/G/posts/ID/, which split it into two rows */
+ const savedKey=h=>canon(h).replace(/^(\/groups\/[^/]+)\/permalink\//,'$1/posts/');
  /* which post a card shows: position, author and text; its time and links fill in later and would
     make the same post look new, while the position tells a recycled card's new post from the old */
  const key=u=>{const a=g(u,'profile_name')?.querySelector('a');let p='';try{const l=a&&new URL(a.getAttribute('href'),location.href);p=l?l.pathname+(l.searchParams.get('id')||''):''}catch(e){}return (u.getAttribute('aria-posinset')||'')+'\0'+p+'\0'+postText(g(u,'story_message'))};
@@ -117,6 +120,24 @@
      lines like "Post \u2022 Saved to <collection>" (All view) or
      "Post \u2022 1 Photo \u2022 <author>" (collection view). */
   savedItems(){
+   return this.savedCards().map(({key,card,text})=>{
+    const lines=(card.innerText||'').split('\n').map(clean).filter(Boolean);
+    const meta=lines.find(l=>l.includes('•'))||'';
+    const parts=meta.split('•').map(s=>s.trim()).filter(Boolean);
+    let author='';
+    const from=lines.map(l=>/^Saved from (.+?)['’]s /.exec(l)).find(Boolean);
+    if(from)author=from[1];
+    else if(parts.length>=3)author=parts[parts.length-1];
+    else{
+     const own=[...card.querySelectorAll('a[href]')].map(x=>clean(x.innerText)).find(t=>/['’]s (post|photo|video|reel)$/.test(t));
+     if(own)author=own.replace(/['’]s (post|photo|video|reel)$/,'');
+    }
+    return {url:key,author,kind:parts[0]||'',text:text||lines.filter(l=>l!==meta&&!/^Saved from /.test(l)&&!/^(Add to Collection|Only you can see)/.test(l)).join(' ')};
+   });
+  },
+  /* one entry per saved item: its key (canonical link), the card holding
+     its text, its title text and its "More" button */
+  savedCards(){
    const main=document.querySelector('[role=main]');
    if(!main)return [];
    const itemKey=a=>{
@@ -127,7 +148,7 @@
     if(!fb)return /^https?:$/.test(u.protocol)?u.href.split('#')[0]:'';
     if(profilePath(a.href)&&!POST.test(a.href))return '';
     if(!POST.test(a.href)&&!/\/watch|\/reel\/|\/videos\/|\/photo|\/marketplace\/item|\/groups\/[^/]+\/posts\//.test(u.pathname+u.search))return '';
-    return canon(a.href);
+    return savedKey(a.href);
    };
    const byUrl=new Map();
    for(const a of main.querySelectorAll('a[href]')){
@@ -150,20 +171,35 @@
      card=e;
      if(e.querySelector('[role=button],button'))break;
     }
-    const lines=(card.innerText||'').split('\n').map(clean).filter(Boolean);
-    const meta=lines.find(l=>l.includes('\u2022'))||'';
-    const parts=meta.split('\u2022').map(s=>s.trim()).filter(Boolean);
-    let author='';
-    const from=lines.map(l=>/^Saved from (.+?)['\u2019]s /.exec(l)).find(Boolean);
-    if(from)author=from[1];
-    else if(parts.length>=3)author=parts[parts.length-1];
-    else{
-     const own=[...card.querySelectorAll('a[href]')].map(x=>clean(x.innerText)).find(t=>/['\u2019]s (post|photo|video|reel)$/.test(t));
-     if(own)author=own.replace(/['\u2019]s (post|photo|video|reel)$/,'');
+    /* the "More" button (the card's only popup button) holds Unsave; it can
+       sit above where the text card stops, never in another item's card */
+    let more=null;
+    for(let e=card;e&&e!==main&&!more;e=e.parentElement){
+     if(e!==card&&[...e.querySelectorAll('a[href]')].some(x=>{const k=itemKey(x);return k&&k!==key}))break;
+     more=e.querySelector('[aria-haspopup=dialog],[aria-haspopup=menu]');
     }
-    out.push({url:key,author,kind:parts[0]||'',text:text||lines.filter(l=>l!==meta&&!/^Saved from /.test(l)&&!/^(Add to Collection|Only you can see)/.test(l)).join(' ')});
+    out.push({key,card,text,more});
    }
    return out;
+  },
+  /* remove one item from Saved: its More menu holds a single "Unsave".
+     {found:false} while the item is not rendered (the caller scrolls),
+     {ok:1} once Facebook took its card off the page */
+  async unsave(url){
+   const key=savedKey(url);
+   const item=this.savedCards().find(c=>c.key===key);
+   if(!item)return {found:false};
+   if(!item.more)return {err:'this saved item has no More button to unsave it from'};
+   window.__fb.press(item.more);
+   const items=await waitFor(()=>{const m=[...document.querySelectorAll('[role=menuitem]')].filter(visible);return m.length&&m},3000);
+   const close=()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+   if(!items){close();return {err:"the saved item's menu did not open"}}
+   // shortcut: several menu items are told apart by English "Unsave" only; add labels when another locale shows more than one
+   const pick=items.length===1?items[0]:items.find(m=>/unsave/i.test(m.innerText));
+   if(!pick){close();return {err:"no Unsave in the saved item's menu: "+items.map(m=>clean(m.innerText)).join(', ')}}
+   window.__fb.press(pick);
+   const gone=await waitFor(()=>!this.savedCards().some(c=>c.key===key),8000);
+   return gone?{ok:1}:{err:'Facebook still lists the item as saved'};
   },
   scroll(){window.scrollBy(0,innerHeight*0.7)},
   scroll(){window.scrollBy(0,innerHeight*0.7)},

@@ -212,6 +212,51 @@ pub async fn saved(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     r
 }
 
+/// Take a post out of your saved items. Only its card on facebook.com/saved
+/// can: the card's More menu holds Unsave, while the post's own menu keeps
+/// offering "Save post" for a post that is already saved.
+pub async fn unsave(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
+    let a = crate::ops::parse(args, &[], &[])?;
+    let spec = a.pos.first().ok_or("usage: unsave <post>")?;
+    let url = crate::ops::resolve_post_strict(d, spec).await?;
+    let b = d.browser(out).await?;
+    let gen0 = b.generation.load(std::sync::atomic::Ordering::SeqCst);
+    let _account = d.account.read().await;
+    if b.generation.load(std::sync::atomic::Ordering::SeqCst) != gen0 {
+        return Err(
+            "the account changed while this command waited; nothing was done, try again".into(),
+        );
+    }
+    let t = b.acquire().await?;
+    let r = unsave_on_page(&b, &t, &url).await;
+    // the saved page changed under this tab: never hand it out again as is
+    b.release(t).await;
+    r?;
+    out.line(format!("unsaved\t{url}"));
+    Ok(())
+}
+
+async fn unsave_on_page(b: &Browser, t: &Tab, url: &str) -> Res<()> {
+    b.goto(t, "https://www.facebook.com/saved").await?;
+    wait_main(b, t).await?;
+    let call = format!("window.__fbFeed.unsave({})", Value::from(url));
+    let t0 = Instant::now();
+    loop {
+        let r = b.eval(t, &call).await?;
+        if let Some(e) = r["err"].as_str() {
+            return Err(e.to_string());
+        }
+        if !r["ok"].is_null() {
+            return Ok(());
+        }
+        if t0.elapsed() > Duration::from_secs(20) {
+            return Err("that post is not in your saved items".into());
+        }
+        b.eval(t, "window.__fbFeed.scroll()").await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
 async fn collect_saved(d: &Daemon, b: &Browser, t: &Tab, args: &Args, out: &Out) -> Res<()> {
     let n = args.n.unwrap_or(10);
     let urls = args.flag("urls");
