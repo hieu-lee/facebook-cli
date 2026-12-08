@@ -631,3 +631,18 @@ console.log('js removed-newest ok');
   ]) assert.strictEqual(kindOf(href), kind, href);
   console.log('js search kinds ok');
 })();
+
+// message actions: Messenger's roving focus leaves every message cell at tabindex -1 (live 2026-12-08)
+(() => {
+  const vm = require('vm');
+  const ctx = vm.createContext({ window: {}, document: {}, location: { href: 'https://www.facebook.com/' }, URL, setTimeout });
+  vm.runInContext(src, ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8'), ctx);
+  const cell = { name: 'cell' }, button = { name: 'button' }, current = { name: 'current' };
+  const row = map => ({ querySelector: s => map[s] || null });
+  const pick = ctx.window.__fb.msgFocusable;
+  assert.strictEqual(pick(row({ '[tabindex="0"]': current, '[tabindex]:not([role=button])': cell })), current, 'focus holder first');
+  assert.strictEqual(pick(row({ '[tabindex]:not([role=button])': cell, '[tabindex]': button })), cell, 'roving cell');
+  assert.strictEqual(pick(row({})), null, 'nothing focusable');
+  console.log('js message focus ok');
+})();
