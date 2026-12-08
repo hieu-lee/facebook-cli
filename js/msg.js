@@ -6,8 +6,9 @@
   const {t,sender,text}=F.parseLabel(labels);
   const ar=a.getBoundingClientRect();
   const probe=[...a.querySelectorAll('[dir=auto],img,video')].map(e=>e.getBoundingClientRect()).find(r=>r.width>=3&&r.height>=6);
-  // null = could not tell from layout (e.g. no visible bubble)
-  const mine=probe?(probe.right>=ar.right-25&&probe.left>ar.left+ar.width*0.2):null;
+  // null = could not tell from layout (e.g. no visible bubble). Ours hugs the right edge and sits right of
+  // centre; a long bubble wraps to full width and starts left of 20% of the row (live 2026-12-08: 101px of 599)
+  const mine=probe?(probe.right>=ar.right-25&&probe.left-ar.left>2*(ar.right-probe.right)):null;
   const att=[];
   for(const i of a.querySelectorAll('img')){if(i.clientWidth>=80&&!/emoji\.php/.test(i.src))att.push('img');}
   if(a.querySelector('video'))att.push('video');

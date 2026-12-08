@@ -631,3 +631,28 @@ console.log('js removed-newest ok');
   ]) assert.strictEqual(kindOf(href), kind, href);
   console.log('js search kinds ok');
 })();
+
+// own message by layout: a long bubble wraps to its full width and starts left of 20% of the row
+(() => {
+  const vm = require('vm');
+  const ctx = vm.createContext({ window: {}, document: {}, location: { href: 'https://www.facebook.com/' }, URL, setTimeout });
+  vm.runInContext(src, ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8'), ctx);
+  // gaps measured live 2026-12-08 in a 599px row
+  const row = (left, right) => {
+    const bubble = { getBoundingClientRect: () => ({ left, right, width: right - left, height: 56 }) };
+    return {
+      getBoundingClientRect: () => ({ left: 0, right: 599, width: 599 }),
+      querySelectorAll: s => (s === '[dir=auto],img,video' ? [bubble] : []),
+      querySelector: () => null,
+      matches: () => false,
+    };
+  };
+  const mine = (l, r) => ctx.window.__fb.parseMessage(row(l, r)).mine;
+  assert.strictEqual(mine(101, 579), true, 'long own message');
+  assert.strictEqual(mine(512, 575), true, 'short own message');
+  assert.strictEqual(mine(14, 42), false, 'incoming message');
+  assert.strictEqual(mine(71, 528), false, 'centered notice');
+  assert.strictEqual(mine(20, 579), false, 'full-width row');
+  console.log('js own message ok');
+})();
