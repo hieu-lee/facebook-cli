@@ -329,6 +329,36 @@ console.log('js removed-newest ok');
   const stalled = await run(mkStall(40), 400);
   assert.strictEqual(stalled.chats.length, 40, 'a list frozen for seconds mid-scan is not given up on');
   assert.strictEqual(stalled.complete, true);
+  // scroll-anchoring: the bottom is reached and snapshotted, then the
+  // site moves scrollTop away with no content change while the next page
+  // is still seconds out. Leaving the bottom zeroes the settle timer, so
+  // re-reaching the unchanged bottom must start a fresh settle — measuring
+  // from the zero sentinel proves the first page complete instantly.
+  const mkAnchor = total => {
+    let mounted = Math.min(total, 14), top = 0, grown = null;
+    const row = i => ({
+      text: ['Chat ' + i, 'hi', '·', '1h'],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (4000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      get scrollHeight() { return mounted * 100; },
+      clientHeight: 500,
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.min(v, this.scrollHeight - 500);
+        if (top + 500 >= this.scrollHeight - 2 && mounted < total && !grown) {
+          grown = setTimeout(() => { mounted = total; grown = null; }, 4000);
+          setTimeout(() => { top = 400; }, 600); // anchoring pulls the scroll off the bottom, nothing mounted
+        }
+      },
+      querySelector: () => true,
+      querySelectorAll: sq => (sq.includes('row') || sq.includes('a[') ? Array.from({ length: mounted }, (_, i) => row(i)) : []),
+    };
+  };
+  const anchored = await run(mkAnchor(40), 400);
+  assert.strictEqual(anchored.chats.length, 40, 'an unchanged bottom re-reached after scroll-anchoring settles afresh, not instantly');
+  assert.strictEqual(anchored.complete, true);
   console.log('js chats ok');
 
   // slow history: 40 messages, 27 mounted, the rest land ~6s after the
