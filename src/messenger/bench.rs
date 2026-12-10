@@ -190,7 +190,7 @@ fn bench_read_lines() {
     bench("read_lines_2000", 15, || {
         let mut n = 0;
         for m in v["msgs"].as_array().into_iter().flatten() {
-            n += message_line(m).len();
+            n += message_line(m, false).len();
         }
         std::hint::black_box(n);
     });
