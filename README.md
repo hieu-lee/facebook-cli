@@ -81,8 +81,9 @@ Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a U
 | Messenger | |
 |---|---|
 | `chats [-n 20] [--unread] [name]` | ref, flags (`!` unread, `g` group, `e` end-to-end encrypted), time, name, preview |
-| `read <chat> [-n 20]` | `HH:MM sender: text`, `[img]` attachments, `{😆}` reactions |
+| `read <chat> [-n 20] [--ids]` | `HH:MM sender: text`, `[img]` attachments, `{😆}` reactions. `--ids` adds the `id<TAB>ID<TAB>` prefix to messages with available IDs |
 | `send <chat> <text> [--file path]...` | text, images, any file up to 25MB (`--img` also works); each file is its own message, then the text |
+| `reply <chat> <text> --message-id ID` | quote the exact message from `read --ids` and send a reply. Also accepts `--match text [--nth n]` to quote by matching text |
 | `unsend <chat> [--match text] [--dry]` | remove your newest message (the newest of the loaded ones containing the text) for everyone |
 | `unlock [-]` | restore end-to-end encrypted chats once (PIN from `$FB_PIN` or stdin) |
 

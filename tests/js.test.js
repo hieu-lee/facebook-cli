@@ -401,7 +401,7 @@ console.log('js removed-newest ok');
     G.parseMessage = a => a.parsed;
     return { G, document };
   };
-  const row = parsed => ({ parsed: { id: '', t: '', sender: '', text: '', att: '', re: '', ...parsed }, isConnected: true, querySelector: q => (q === '[aria-label]' ? {} : null) });
+  const row = parsed => ({ parsed: { id: '', t: '', sender: '', text: '', att: '', re: '', ...parsed }, isConnected: true, closest() { return this; }, querySelector: q => (q === '[aria-label]' ? {} : null) });
   const older = row({ id: 'm1', t: '10:00', sender: 'You', text: 'older loaded message' });
 
   // a newest row that only shows a toolbar label has no readable message yet: never fall back to the older one
@@ -422,6 +422,34 @@ console.log('js removed-newest ok');
 
   // msgReact: a newer message with identical sender and text must not be what the receipt checks
   const dup = parsed => row({ t: '10:00', sender: 'You', text: 'same text', ...parsed });
+  {
+    const requested = dup({ id: 'm1' }), newest = dup({ id: 'm2' });
+    const rows = [newest];
+    const { G, document } = setup(rows);
+    const log = document.querySelector('[role=log]');
+    G.scroller = () => ({ set scrollTop(top) { if (top === 0 && rows.length === 1) rows.unshift(requested); } });
+    let selected = null;
+    G.msgToolbarBtn = async a => {
+      selected = a;
+      return { closest: () => a, onpress: () => { document.querySelectorAll = () => [{ contains: () => false, children: [], textContent: 'Replying to You', getBoundingClientRect: () => ({ width: 10 }) }]; } };
+    };
+    assert.match((await G.msgReplyOpen(null, 0, 'm1')).text, /^replying to/);
+    assert.strictEqual(selected, requested, 'newer duplicate text must not change the target');
+
+    selected = null;
+    assert.match(await G.msgReplyOpen(null, 0, 'missing'), /message ID not found/);
+    rows.push(dup({ id: 'm1' }));
+    assert.match(await G.msgReplyOpen(null, 0, 'm1'), /multiple messages have that ID/);
+    assert.strictEqual(selected, null, 'failed ID lookup must not open a toolbar');
+
+    rows.pop();
+    document.querySelector = q => q === '[role=log]' ? log : null;
+    G.msgToolbarBtn = async a => {
+      a.parsed.id = 'recycled';
+      return { closest: () => a, onpress: () => { throw new Error('recycled row pressed'); } };
+    };
+    assert.match(await G.msgReplyOpen(null, 0, 'm1'), /message changed/);
+  }
   const react = async (rows, mutate, name = 'love', emoji = '❤️', between = () => {}) => {
     const { G, document } = setup(rows);
     const target = rows[0];

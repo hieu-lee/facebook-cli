@@ -17,11 +17,11 @@ READ
   notifs [-n 15]                     time, !=unread, text, ref
 MESSENGER
   chats [-n 20] [--unread] [name]    ref, flags(! unread, g group, e e2ee), time, name, preview
-  read <chat> [-n 20]                `# date` lines, then `HH:MM sender: text` ([img] [file], {emoji} reactions)
+  read <chat> [-n 20] [--ids]        `# date` lines, then `HH:MM sender: text` ([img] [file], {emoji} reactions). --ids prefixes messages with available IDs: id<TAB>ID<TAB>
   send <chat> <text> [--file path]... [--dry]   file or image, 25MB max each, one message per file then the text. Options BEFORE `--`; after `--` is text. Exact nickname or unique friend name (or use profile ref / @handle; --fuzzy for partial chat names)
   unsend <chat> [--match text] [--dry]   remove your newest loaded message (containing text) for everyone
   msgreact <chat> <like|love|care|haha|wow|sad|angry> [--match text] [--nth n]   react to the newest message (or the nth newest containing text)
-  reply <chat> <text> --match text [--nth n] [--file path]...   reply to the (nth newest) message containing text (quotes it), then send like `send`
+  reply <chat> <text> (--message-id ID | --match text [--nth n]) [--file path]...   quote a message by ID (see read --ids) or by matching text, then send like `send`
   unlock [-]                         once: restore end-to-end encrypted chats; PIN read from $FB_PIN or stdin
 ACT
   post <text> [--img file]... [--video file]... [--to public|friends|me]   confirmed: posted<TAB>ref<TAB>path
