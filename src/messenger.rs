@@ -589,12 +589,22 @@ fn message_line(m: &Value) -> String {
     )
 }
 
+/// How many messages `read` asks the page for. --all asks for everything
+/// (it scrolls to the start of the conversation and reports whether it
+/// really got there, see msg.js); combining it with -n is a contradiction,
+/// not something to resolve by silently dropping the count the user typed.
+fn read_count(all: bool, n: Option<usize>) -> Res<usize> {
+    match (all, n) {
+        (true, Some(_)) => Err("--all and -n cannot be combined".into()),
+        (true, None) => Ok(1_000_000),
+        (false, n) => Ok(n.unwrap_or(20)),
+    }
+}
+
 pub async fn read(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let a = crate::ops::parse(args, &[], &["all"])?;
     let all = a.flag("all");
-    // --all: ask the page for everything; it scrolls to the start of the
-    // conversation and reports whether it really got there (see msg.js)
-    let n = if all { 1_000_000 } else { a.n.unwrap_or(20) };
+    let n = read_count(all, a.n)?;
     let spec = a.pos.join(" ");
     if spec.is_empty() {
         return Err("usage: read <chat> [-n N] [--all]".into());
@@ -1203,6 +1213,14 @@ pub async fn msgreact(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_all_never_silently_overrides_a_count() {
+        assert_eq!(read_count(true, None).unwrap(), 1_000_000);
+        assert_eq!(read_count(false, Some(501)).unwrap(), 501);
+        assert_eq!(read_count(false, None).unwrap(), 20);
+        assert!(read_count(true, Some(20)).is_err());
+    }
 
     #[test]
     fn attachments_are_validated_before_any_browser_work() {
