@@ -269,6 +269,36 @@ console.log('js removed-newest ok');
   const slow = await run(mkSlow(40), 400);
   assert.strictEqual(slow.chats.length, 40, 'slow pagination is awaited, not cut at the first page');
   assert.strictEqual(slow.complete, true);
+  // Scroll-anchoring: the bottom is reached and snapshotted, then the
+  // site moves scrollTop away with no content change while the next page
+  // is still seconds out. Leaving the bottom zeroes the settle timer, so
+  // re-reaching the unchanged bottom must start a fresh 3.5s settle —
+  // measuring from the zero sentinel proves the first page complete instantly.
+  const mkAnchor = total => {
+    let mounted = Math.min(total, 14), top = 0, grown = null;
+    const row = i => ({
+      text: ['Chat ' + i, 'hi', '·', '1h'],
+      querySelector: q => (q.includes('a[') ? { getAttribute: k => (k === 'href' ? '/t/' + (3000 + i) + '/' : null) } : null),
+    });
+    return {
+      parentElement: null,
+      get scrollHeight() { return mounted * 100; },
+      clientHeight: 500,
+      get scrollTop() { return top; },
+      set scrollTop(v) {
+        top = Math.min(v, this.scrollHeight - 500);
+        if (top + 500 >= this.scrollHeight - 2 && mounted < total && !grown) {
+          grown = setTimeout(() => { mounted = total; grown = null; }, 2500);
+          setTimeout(() => { top = 400; }, 600); // anchoring pulls the scroll off the bottom, nothing mounted
+        }
+      },
+      querySelector: () => true,
+      querySelectorAll: s => (s.includes('row') || s.includes('a[') ? Array.from({ length: mounted }, (_, i) => row(i)) : []),
+    };
+  };
+  const anchored = await run(mkAnchor(40), 400);
+  assert.strictEqual(anchored.chats.length, 40, 'an unchanged bottom re-reached after scroll-anchoring settles afresh, not instantly');
+  assert.strictEqual(anchored.complete, true);
   console.log('js chats ok');
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;

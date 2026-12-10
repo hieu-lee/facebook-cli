@@ -120,6 +120,11 @@
     // scroll meanwhile so the fetch stays asked.
     let loading=false;try{loading=typeof F.pageLoading==='function'&&F.pageLoading(sc||g);}catch(_){}
     if(seen.size!==bottomSeen||(sc&&sc.scrollHeight!==bottomH)||loading){bottomSeen=seen.size;bottomH=sc?sc.scrollHeight:-1;bottomSince=Date.now();}
+    // bottomSince is zeroed whenever the scan is off the bottom, so an
+    // unchanged bottom re-reached after the site moved scrollTop away and
+    // back with no content change must start a fresh settle here —
+    // measuring from the zero sentinel would call the list complete instantly.
+    else if(!bottomSince)bottomSince=Date.now();
     else if(Date.now()-bottomSince>=3500){complete=true;break;}
     if(sc)sc.scrollTop=sc.scrollHeight;
     await sleep(400);continue;
