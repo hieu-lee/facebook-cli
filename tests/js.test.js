@@ -123,6 +123,20 @@ const F = global.window.__fb;
   global.window = { __fb: { ...F3, postCards: () => [mentionCard] } };
   new Function(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8')).call(global.window);
   assert.strictEqual((await global.window.__fbFeed.step())[0].aref, '');
+
+  // no message, timestamp link or reactions means no header boundary: a
+  // profile link anywhere on such a card could be a mention or a commenter,
+  // so the author gets no ref rather than a guessed one
+  const bareCard = {
+    querySelector: sel => (sel.includes('profile_name') ? mentionEl : null),
+    querySelectorAll: sel => (sel === 'a[href]'
+      ? [anchor('https://www.facebook.com/bob')]
+      : sel.includes('profile_name') ? [mentionEl] : []),
+    getAttribute: () => null,
+  };
+  global.window = { __fb: { ...F3, postCards: () => [bareCard] } };
+  new Function(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8')).call(global.window);
+  assert.strictEqual((await global.window.__fbFeed.step())[0].aref, '');
     console.log('js feed author ref ok');
 })().catch(e => { console.error(e); process.exit(1); });
 

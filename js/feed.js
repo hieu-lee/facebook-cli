@@ -87,7 +87,9 @@
        before the message count: a profile named there or in a comment is not
        the author, so an unlinked author gets no ref rather than a wrong one. */
     const headerEnd=msg||tlk||reactions;
-    const aref=[...u.querySelectorAll('a[href]')].filter(a=>!headerEnd||a.compareDocumentPosition(headerEnd)&Node.DOCUMENT_POSITION_FOLLOWING).map(a=>profilePath(a.getAttribute('href'))).find(Boolean)||'';
+    /* with no message, timestamp or reactions there is no header boundary at
+       all, so no link can be told from a mention or a commenter: no ref. */
+    const aref=headerEnd?[...u.querySelectorAll('a[href]')].filter(a=>a.compareDocumentPosition(headerEnd)&Node.DOCUMENT_POSITION_FOLLOWING).map(a=>profilePath(a.getAttribute('href'))).find(Boolean)||'':'';
     out.push({pos,url,alt:alt?canon(alt):'',author:head.join(' / '),aref,time:dt&&dt.text?dt.text:(ti<0?'':ch[ti]),text:postText(msg)||attached(u),
       r:num(g(u,'like_button')),c:num(g(u,'comment_button')),s:num(g(u,'share_button')),
       ad:ch.slice(0,12).some(c=>SPON.test(c)),hover});
