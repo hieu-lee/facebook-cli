@@ -491,6 +491,40 @@ console.log('js removed-newest ok');
     console.log('js chats archived single unlabelled grid ok');
   }
 
+  // An archived list with nothing in it mounts its grid but never a row:
+  // after the row wait that is an empty list, not "no chat list". The same
+  // rowless grid in the inbox must stay an error, so a broken inbox is
+  // never cached as a proven-complete empty list. (The old code called a
+  // pageLoading helper that does not exist; waitFor swallowed the
+  // TypeError, so the empty branch could never be taken.)
+  {
+    const grid = (label, hasRows) => ({
+      parentElement: null,
+      getAttribute: s => (s === 'aria-label' ? label : null),
+      scrollHeight: 100, clientHeight: 500, scrollTop: 0,
+      querySelector: () => (hasRows ? {} : null),
+      querySelectorAll: () => [],
+    });
+    const loadChats = grids => {
+      const Fx = { ...F, sleep: async () => {}, dismissRestore: async () => true,
+        waitFor: async f => { try { return await f() || null; } catch { return null; } } };
+      global.window = { __fb: Fx };
+      global.document = {
+        body: {}, documentElement: {},
+        querySelector: s => (s === '[role=grid]' ? grids[0] : null),
+        querySelectorAll: s => (s === '[role=grid]' ? grids : []),
+      };
+      new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+      return Fx;
+    };
+    // inbox grid with rows mounted beside a rowless archived grid
+    const both = loadChats([grid('Chats', true), grid('Archived chats', false)]);
+    assert.deepStrictEqual(await both.chats(10, true), { chats: [], complete: true }, 'an empty archived list is empty, not an error');
+    const inboxOnly = loadChats([grid('Chats', false)]);
+    assert.deepStrictEqual(await inboxOnly.chats(10), { err: 'no chat list' }, 'a rowless inbox stays an error');
+    console.log('js chats empty archived ok');
+  }
+
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;
   // a visible dialog still does
   const load = (dialogs, focused = false) => {

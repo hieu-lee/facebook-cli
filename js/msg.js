@@ -162,12 +162,19 @@
   // such a page (BlindFB #31).
   const pick=()=>{if(!archived)return document.querySelector('[role=grid]');const labelled=archivedGrid();if(labelled)return labelled;const all=allGrids();return all.length===1?all[0]:null;};
   let g=await waitFor(async()=>{await dismissRestore();const g=pick();return g&&g.querySelector('[role=row] a[href*="/t/"]')&&g},15000);
+  if(!g&&archived){
+   // An archived list nobody has archived into yet mounts its grid but
+   // never a row. openArchived already proved and settled this view, and
+   // the wait above gave rows 15 seconds to mount, so a picked grid that
+   // still has none is an empty list, not a broken page. Archived only:
+   // a rowless inbox grid must stay an error, or chat_list would cache a
+   // mounted-but-broken inbox as a proven-complete empty list. Rows that
+   // mounted in the meantime are scanned normally below.
+   const e=pick();
+   if(e&&!e.querySelector('[role=row] a[href*="/t/"]'))return {chats:[],complete:true};
+   g=e||null;
+  }
   if(!g){
-   // A view with nothing in it (an archived list nobody has archived into yet)
-   // mounts the grid but never a row: that is an empty list, not a broken page.
-   // Only a settled grid counts — one still loading may yet grow its rows.
-   const empty=await waitFor(()=>{const e=pick();return e&&!F.pageLoading(e)&&e},5000);
-   if(empty)return {chats:[],complete:true};
    if(archived)return {err:'no chat list; grids on the page: '+JSON.stringify(allGrids().map(g=>g.getAttribute('aria-label')))};
    return {err:'no chat list'};
   }
