@@ -198,6 +198,111 @@ pub async fn posts(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     collect_url(d, &b, &format!("https://www.facebook.com{p}"), &a, out).await
 }
 
+/// The saved items on facebook.com/saved, with the same row shape as
+/// `posts` (ref, author, time, counts, text), so everything that works on
+/// a post works on these rows. The saved page renders no feed story
+/// cards, so `collect` over it silently returned empty even when saved
+/// items existed; `savedItems()` in feed.js reads its item cards.
+pub async fn saved(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
+    let a = crate::ops::parse(args, &[], &["full", "urls"])?;
+    let b = d.browser(out).await?;
+    let t = b.acquire().await?;
+    let r = collect_saved(d, &b, &t, &a, out).await;
+    b.release(t).await;
+    r
+}
+
+/// Take a post out of your saved items. Only its card on facebook.com/saved
+/// can: the card's More menu holds Unsave, while the post's own menu keeps
+/// offering "Save post" for a post that is already saved.
+pub async fn unsave(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
+    let a = crate::ops::parse(args, &[], &[])?;
+    let spec = a.pos.first().ok_or("usage: unsave <post>")?;
+    let url = crate::ops::resolve_post_strict(d, spec).await?;
+    let b = d.browser(out).await?;
+    let gen0 = b.generation.load(std::sync::atomic::Ordering::SeqCst);
+    let _account = d.account.read().await;
+    if b.generation.load(std::sync::atomic::Ordering::SeqCst) != gen0 {
+        return Err(
+            "the account changed while this command waited; nothing was done, try again".into(),
+        );
+    }
+    let t = b.acquire().await?;
+    let r = unsave_on_page(&b, &t, &url).await;
+    // the saved page changed under this tab: never hand it out again as is
+    b.release(t).await;
+    r?;
+    out.line(format!("unsaved\t{url}"));
+    Ok(())
+}
+
+async fn unsave_on_page(b: &Browser, t: &Tab, url: &str) -> Res<()> {
+    b.goto(t, "https://www.facebook.com/saved").await?;
+    wait_main(b, t).await?;
+    let call = format!("window.__fbFeed.unsave({})", Value::from(url));
+    let t0 = Instant::now();
+    loop {
+        let r = b.eval(t, &call).await?;
+        if let Some(e) = r["err"].as_str() {
+            return Err(e.to_string());
+        }
+        if !r["ok"].is_null() {
+            return Ok(());
+        }
+        if t0.elapsed() > Duration::from_secs(20) {
+            return Err("that post is not in your saved items".into());
+        }
+        b.eval(t, "window.__fbFeed.scroll()").await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
+async fn collect_saved(d: &Daemon, b: &Browser, t: &Tab, args: &Args, out: &Out) -> Res<()> {
+    let n = args.n.unwrap_or(10);
+    let urls = args.flag("urls");
+    b.goto(t, "https://www.facebook.com/saved").await?;
+    wait_main(b, t).await?;
+    let t0 = Instant::now();
+    let mut seen = std::collections::HashSet::new();
+    let mut emitted = 0usize;
+    let mut last = Instant::now();
+    while emitted < n && last.elapsed() < Duration::from_secs(12) && t0.elapsed() < Duration::from_secs(90) {
+        let raw = b.eval(t, "window.__fbFeed.savedItems()").await?;
+        let mut fresh = 0usize;
+        for item in raw.as_array().cloned().unwrap_or_default() {
+            if emitted >= n {
+                break;
+            }
+            let url = item["url"].as_str().unwrap_or("").to_string();
+            if url.is_empty() || !seen.insert(url.clone()) {
+                continue;
+            }
+            fresh += 1;
+            emitted += 1;
+            let kind = item["kind"].as_str().unwrap_or("");
+            let text = item["text"].as_str().unwrap_or("");
+            let text = if kind.is_empty() || kind == "Post" || text.starts_with(kind) {
+                text.to_string()
+            } else {
+                format!("{kind}: {text}")
+            };
+            out.line(format_post(&d.refs, &Post {
+                author: item["author"].as_str().unwrap_or("").to_string(),
+                stats: "0/0/0".to_string(),
+                text,
+                url,
+                ..Default::default()
+            }, urls));
+        }
+        if fresh > 0 {
+            last = Instant::now();
+        }
+        b.eval(t, "window.__fbFeed.scroll()").await?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    Ok(())
+}
+
 /// Home feed read-ahead: a background tab keeps scrolling so `fb feed` can answer from memory.
 #[derive(Default)]
 pub struct FeedBuf {
