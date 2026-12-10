@@ -21,14 +21,12 @@ fn long_read(argv: &[String]) -> bool {
         match a.as_str() {
             "--" => return false,
             "--all" => return true,
-            "-n" => {
-                if args
-                    .next()
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .is_some_and(|n| n > 500)
-                {
-                    return true;
-                }
+            "-n" if args
+                .next()
+                .and_then(|v| v.parse::<usize>().ok())
+                .is_some_and(|n| n > 500) =>
+            {
+                return true;
             }
             _ => {}
         }
