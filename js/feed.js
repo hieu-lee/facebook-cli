@@ -202,7 +202,6 @@
    return gone?{ok:1}:{err:'Facebook still lists the item as saved'};
   },
   scroll(){window.scrollBy(0,innerHeight*0.7)},
-  scroll(){window.scrollBy(0,innerHeight*0.7)},
   /* the feed sometimes stops loading at the bottom; leaving and re-entering it starts it again */
   async nudge(){scrollBy(0,-innerHeight*2);await new Promise(r=>setTimeout(r,400));scrollTo(0,document.body.scrollHeight);return 1}
  };
