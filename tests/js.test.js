@@ -631,3 +631,63 @@ console.log('js removed-newest ok');
   ]) assert.strictEqual(kindOf(href), kind, href);
   console.log('js search kinds ok');
 })();
+
+// read --all: the complete heuristic and the wall-clock scroll budget, on a fake clock
+(async () => {
+  const vm = require('vm');
+  const setup = (rows, opts = {}) => {
+    let now = 0;
+    const log = { parentElement: null, querySelectorAll: () => rows };
+    const document = { body: { scrollHeight: 0 }, querySelector: q => (q === '[role=log]' ? log : null), querySelectorAll: () => [] };
+    const ctx = vm.createContext({ window: { scrollTo() {} }, document, location: { href: 'https://www.facebook.com/messages/t/1', pathname: '/messages/t/1' }, URL, setTimeout, Date: { now: () => now }, getComputedStyle: () => ({ overflowY: 'visible' }) });
+    vm.runInContext(src, ctx);
+    const G = ctx.window.__fb;
+    Object.assign(G, {
+      sleep: async ms => { now += ms; if (opts.onSleep) opts.onSleep(now); },
+      waitFor: async (f, ms) => { if (opts.slowLabels && ms === 3000) now += 3000; return f(); },
+      dismissRestore: async () => {},
+      parseLabel: labels => ({ t: '10:00', sender: 'Bob', text: labels[0] || '' }),
+    });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8'), ctx);
+    return { G, elapsed: () => now };
+  };
+  const row = id => {
+    const e = {
+      getAttribute: () => null,
+      closest: () => e,
+      getBoundingClientRect: () => ({ left: 0, right: 100, width: 100, height: 20 }),
+      querySelector: q => (q === '[data-message-id]' ? { getAttribute: () => id } : q === '[aria-label]' ? {} : null),
+      querySelectorAll: q => (q === '[aria-label]' ? [{ getAttribute: () => id }] : []),
+    };
+    return e;
+  };
+
+  // an empty or not-yet-rendered log is never a full history
+  {
+    const r = await setup([]).G.read(1000000);
+    assert.strictEqual(r.msgs.length, 0);
+    assert.strictEqual(r.complete, false);
+  }
+  // a lazy-load stall of a few seconds mid-history is not the start: growth
+  // after the stall is kept, and only the long stillness after it completes
+  {
+    const rows = [row('m2'), row('m3')];
+    let grown = false;
+    const { G } = setup(rows, { onSleep: now => { if (!grown && now >= 4000) { grown = true; rows.unshift(row('m1')); } } });
+    const r = await G.read(1000000);
+    assert.strictEqual(r.complete, true);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.msgs.map(m => m.id))), ['m1', 'm2', 'm3']);
+  }
+  // a chat that grows on every round with slow label waits stops at the
+  // wall-clock budget with the partial history, far short of 600 rounds
+  {
+    const rows = [row('m0')];
+    let n = 0;
+    const { G, elapsed } = setup(rows, { slowLabels: true, onSleep: () => rows.unshift(row('m' + (++n))) });
+    const r = await G.read(1000000);
+    assert.strictEqual(r.complete, false);
+    assert.ok(r.msgs.length > 10 && r.msgs.length < 150, 'partial history, got ' + r.msgs.length);
+    assert.ok(elapsed() < 260000, 'stopped at the budget, took ' + elapsed());
+  }
+  console.log('js read all ok');
+})().catch(e => { console.error(e); process.exit(1); });

@@ -6,11 +6,40 @@ use crate::daemon::{Daemon, Out};
 /// and close the page that is still restoring the chat history.
 const UNLOCK_EXTRA_SECS: u64 = 300;
 
+/// Seconds a long `read` (--all, or -n past 500) may spend beyond the base
+/// allowance. msg.js caps its scroll loop at 240s and returns the partial
+/// history when that runs out; this leaves room around it for resolving and
+/// opening the thread, so the budget in the page, not this limit, is what
+/// stops a huge chat.
+const LONG_READ_EXTRA_SECS: u64 = 300;
+
+/// Whether `read` asked for the long scroll budget in msg.js (n > 500).
+/// Options after `--` are chat-name text, not options.
+fn long_read(argv: &[String]) -> bool {
+    let mut args = argv[1..].iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--" => return false,
+            "--all" => return true,
+            "-n" if args
+                .next()
+                .and_then(|v| v.parse::<usize>().ok())
+                .is_some_and(|n| n > 500) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn command_limit(argv: &[String], base: u64) -> u64 {
     match argv.first().map(String::as_str) {
         // login waits for a human (Allow click, checkbox, 2FA): it has its own, longer limits
         Some("login") => 1200,
         Some("unlock") => base.saturating_add(UNLOCK_EXTRA_SECS),
+        Some("read") if long_read(argv) => base.saturating_add(LONG_READ_EXTRA_SECS),
         Some("send" | "reply") => {
             // every attachment is uploaded and confirmed on its own (up to 120s each)
             let files = argv
@@ -121,6 +150,15 @@ mod tests {
     fn unlock_allowance_covers_the_verification_wait() {
         assert_eq!(command_limit(&argv(&["unlock", "1234"]), 150), 450);
         assert_eq!(command_limit(&argv(&["unlock", "1234"]), 1), 301);
+    }
+
+    #[test]
+    fn long_reads_get_the_scroll_budget_allowance() {
+        assert_eq!(command_limit(&argv(&["read", "42", "--all"]), 150), 450);
+        assert_eq!(command_limit(&argv(&["read", "42", "-n", "501"]), 150), 450);
+        assert_eq!(command_limit(&argv(&["read", "42", "-n", "500"]), 150), 150);
+        // a chat actually named --all is text after the separator, not the flag
+        assert_eq!(command_limit(&argv(&["read", "--", "--all"]), 150), 150);
     }
 
     #[test]

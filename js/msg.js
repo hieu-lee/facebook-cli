@@ -60,12 +60,26 @@
   await waitFor(labelled,6000,100);
   const msgCount=l=>l.filter(m=>!m.d).length;
   let acc=snapshot(log);
-  let prev=-1,stable=0;
+  let prev=-1,stableSince=0,complete=false;
+  // a full-history read (--all passes a huge n) needs far more scroll rounds
+  // than a page; the round cap scales with what was asked for. It also gets a
+  // wall-clock budget: 600 rounds of sleep(250) plus label waits can outrun
+  // any fixed command limit, and stopping here returns the partial history
+  // (complete=false, '# more') instead of the command timing out with
+  // nothing. cmd.rs allows long reads the base limit plus 300s for this.
+  const long=n>500,maxRounds=long?600:60;
+  // ~1s without growth ends a page read, but a full history must not call a
+  // lazy-load stall the start of the conversation: hold still for 8s first
+  const settleMs=long?8000:1000,deadline=long?Date.now()+240000:0;
   // scroll up until enough history is mounted; rows that get unmounted on the way stay in `acc`
-  for(let i=0;i<60&&msgCount(acc)<n+3;i++){
+  for(let i=0;i<maxRounds&&msgCount(acc)<n+3;i++){
+   if(deadline&&Date.now()>=deadline)break;
    await dismissRestore();
    const have=msgCount(acc);
-   if(have===prev){if(++stable>=4)break;}else stable=0; // ~1s without growth = start of the conversation
+   if(have===prev){
+    if(!stableSince)stableSince=Date.now();
+    else if(Date.now()-stableSince>=settleMs){complete=have>0;break;} // an empty/unrendered log is never 'all'
+   }else stableSince=0;
    prev=have;
    if(sc)sc.scrollTop=0;else window.scrollTo(0,0);
    await sleep(250);
@@ -82,7 +96,7 @@
   for(let i=out.length-1;i>=0;i--){first=i;res.push(out[i]);if(!out[i].d&&++msgs>=n)break;}
   // keep the nearest date header above the oldest returned message
   for(let j=first-1;j>=0;j--)if(out[j].d){if(j!==first)res.push(out[j]);break;}
-  return {msgs:res.reverse()};
+  return {msgs:res.reverse(),complete};
  };
  F.chats=async n=>{
   await dismissRestore();
