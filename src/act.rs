@@ -210,14 +210,17 @@ fn future_post_path(story_id: &str, post_id: &Value, uid: &str) -> Res<Option<St
         .and_then(|b| String::from_utf8(b).ok())
         .unwrap_or_default();
     let actor = decoded.split(':').nth(1).and_then(|p| p.strip_prefix("_I"));
-    if actor.is_some_and(|a| a != uid) {
-        return Err("creation actor mismatch".into());
+    match actor {
+        Some(a) if a != uid => return Err("creation actor mismatch".into()),
+        // An undecodable story id verifies no actor, so even a post_id beside
+        // it must not become a path under this uid: pending, not a guess.
+        None => return Ok(None),
+        Some(_) => {}
     }
     let post = match post_id {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
-        _ if actor.is_some() => decoded.rsplit(':').next().unwrap_or("").to_string(),
-        _ => String::new(),
+        _ => decoded.rsplit(':').next().unwrap_or("").to_string(),
     };
     let valid = !post.is_empty() && post.chars().all(|c| c.is_ascii_alphanumeric());
     Ok(valid.then(|| format!("/{uid}/posts/{post}")))
@@ -1000,6 +1003,13 @@ mod tests {
             pending(json!({"story":null,"story_id":"opaque"})),
             Ok(Some(Created::Pending(None)))
         );
+        // an opaque id verifies no actor, so a post_id beside it is no path either
+        for post_id in [json!("55"), json!(55)] {
+            assert_eq!(
+                pending(json!({"story":null,"story_id":"opaque","post_id":post_id})),
+                Ok(Some(Created::Pending(None)))
+            );
+        }
         assert_eq!(
             pending(json!({"story":null,"story_id":id("S:_I8:55:55"),"post_id":"55"})),
             Err("creation actor mismatch".to_string())
