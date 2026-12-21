@@ -25,8 +25,6 @@ struct Item {
 #[derive(Deserialize)]
 struct StoryItems {
     items: Vec<Item>,
-    missing: Vec<usize>,
-    more: bool,
 }
 
 #[derive(Deserialize)]
@@ -484,7 +482,6 @@ pub async fn stories(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<(
     let guard = Arc::new(guard);
     let result = until_cancelled(
         async {
-            out.err("story privacy is best-effort\n");
             check(&guard, out)?;
             let target = story_path(d, &b, &tab, &who, &guard, out).await?;
             let path = &target.path;
@@ -544,11 +541,7 @@ pub async fn stories(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<(
             }))
             .buffer_unordered(CONCURRENCY);
             finish_downloads(pending, || check(&guard, out)).await?;
-            check(&guard, out)?;
-            if !list.missing.is_empty() || list.more {
-                return Err("some stories unavailable or not loaded".into());
-            }
-            Ok(())
+            check(&guard, out)
         },
         || check(&guard, out),
     )

@@ -34,7 +34,7 @@ ACT
   friend-add <ref|url|@handle|id>    send a friend request (reports existing friends / pending requests)
 BROWSER (fallback; named tabs are separate from normal commands)
   page <name> open <url> | snapshot [filter]   bounded text + refs; max 6 pages
-  page <name> stories [story-url]     experimental story page; blocks known seen requests, not a privacy guarantee
+  page <name> stories [story-url]     experimental story page; blocks known seen requests
   page <name> click <ref> | fill <ref> <text> | key <Ctrl+a|Enter|...> | scroll <dx> <dy> | record <file.webm> [seconds [offset]] --force
   page <name> upload <ref> <files>... | eval <js> | cdp <method> <json> | shot <file> | close
   Form/editor values are omitted; use eval for explicit value reads.

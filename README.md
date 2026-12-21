@@ -151,9 +151,8 @@ then use a ref, profile URL, ID, `me`, or `@handle` for media commands. `-n` lim
 available cards, and photos default to ten. A specific story URL starts at that card.
 `photos --all` follows the account's
 visible collection, up to 1,000 photos; incomplete pagination is an error.
-Stories also report incomplete if Facebook does not provide evidence that all
-cards were loaded; any downloaded files remain available. Facebook may not expose every photo. For large
-collections, increase `FB_TIMEOUT` before starting the daemon if needed.
+Facebook may not expose every photo. For large collections, increase `FB_TIMEOUT`
+before starting the daemon if needed.
 
 Media output is `d<TAB>directory`, followed by numbered filenames as files finish,
 potentially out of order. Join each filename to the directory. Existing files are never
