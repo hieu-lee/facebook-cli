@@ -1017,7 +1017,8 @@ pub async fn unlock(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let t = b.acquire().await?;
     let r = async {
         b.goto(&t, "https://www.facebook.com/messages/t/").await?;
-        if b.eval(&t, "window.__fb.pinFocus(20000)").await? != Value::Bool(true) {
+        let first = b.eval(&t, "window.__fb.pinFocus(20000)").await?;
+        if first != Value::Bool(true) {
             // The restore prompt is summoned by the messages page itself
             // (verified on the user's account, 2026-10-31: it reappears on
             // a fresh load even after being closed). One reload re-summons
@@ -1025,8 +1026,14 @@ pub async fn unlock(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
             // facebook.com/secure-storage is NOT a fallback: on a real
             // account it redirects to an unrelated business Page.
             b.goto(&t, "https://www.facebook.com/messages/t/").await?;
-            match b.eval(&t, "window.__fb.pinFocus(20000)").await? {
+            // chats already open need only a short second look
+            let budget = if first == "OPEN" { 8000 } else { 20000 };
+            match b.eval(&t, &format!("window.__fb.pinFocus({budget})")).await? {
                 Value::Bool(true) => {}
+                Value::String(s) if s == "OPEN" => {
+                    out.line("nothing to unlock: your encrypted chats are already open here");
+                    return Ok(false);
+                }
                 Value::String(s) => return Err(s),
                 _ => return Err("unexpected".into()),
             }

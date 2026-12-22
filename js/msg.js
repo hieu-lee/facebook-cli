@@ -390,11 +390,15 @@
    }
    await F.sleep(200);
   }
+  // The chats are listed and nothing on screen speaks of restoring: this profile already
+  // holds them, so there is nothing to unlock.
+  const seen=seenRestore();
+  if(!seen&&[...document.querySelectorAll('a[href*="/e2ee/t/"]')].some(F.visible))return 'OPEN';
   // No prompt was found in either walk. Say what that means, because on a
   // profile that once answered "Don't restore messages" Facebook keeps that
   // answer and never offers the prompt again here — retrying unlock there can
   // never succeed.
-  return 'PIN restore prompt not found. If "Don\'t restore messages" was chosen on this browser profile before, Facebook remembers it and will not offer the prompt again here: chats this profile already restored still read, but history missing from it cannot be restored from this profile. Otherwise the restore UI changed — inspect it with `fb page`.'+seenRestore();
+  return 'PIN restore prompt not found. If "Don\'t restore messages" was chosen on this browser profile before, Facebook remembers it and will not offer the prompt again here: chats this profile already restored still read, but history missing from it cannot be restored from this profile. Otherwise the restore UI changed — inspect it with `fb page`.'+seen;
  };
  F.pinDone=async(budget)=>{
   // Typing alone does not submit every surface: some wait for a Continue /
