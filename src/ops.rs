@@ -84,6 +84,13 @@ impl Args {
             .find(|(x, _)| x == k)
             .map(|(_, v)| v.as_str())
     }
+    /// An option that picks something by its text: blank would match everything.
+    pub fn text(&self, k: &str) -> Res<Option<&str>> {
+        match self.opt(k) {
+            Some(v) if v.trim().is_empty() => Err(format!("--{k} needs text")),
+            v => Ok(v),
+        }
+    }
     pub fn opts_all(&self, k: &str) -> Vec<&str> {
         self.opts
             .iter()

@@ -16,6 +16,8 @@ pub const INJECT: &str = concat!(
     ";\n",
     include_str!("../js/act.js"),
     ";\n",
+    include_str!("../js/social.js"),
+    ";\n",
     include_str!("../js/page.js")
 );
 
@@ -91,6 +93,11 @@ impl Drop for Tab {
 }
 
 pub static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Whether the browser runs on macOS, which need not be the system of the daemon.
+pub fn on_mac() -> bool {
+    UA.get().is_some_and(|ua| ua.contains("Macintosh"))
+}
 
 pub fn evaluation_result(r: &Value) -> Res<&Value> {
     if let Some(ex) = r.get("exceptionDetails") {
@@ -711,8 +718,7 @@ impl Browser {
         };
         let text = (modifiers & 7 == 0 && (key.len() == 1 || key == "Enter"))
             .then_some(if key == "Enter" { "\r" } else { key });
-        let mac = UA.get().is_some_and(|ua| ua.contains("Macintosh"));
-        let commands = crate::keys::commands(mac, code, modifiers)?;
+        let commands = crate::keys::commands(on_mac(), code, modifiers)?;
         for ty in [
             if text.is_some() {
                 "keyDown"

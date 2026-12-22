@@ -536,6 +536,93 @@ try{
    for(const [kind,name] of [['like','Like'],['like','Like'],['haha','Haha'],['none','none']]){assert.match(await fb('react',ref,kind),new RegExp('^reacted '+kind));assert.equal(await state(),name)}
   }finally{await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(saved)});localStorage.removeItem("reactionAuthor");JSON.stringify(true)`)}
  });
+ const social=async(posts,run)=>{
+  const saved=await evaluate('JSON.stringify(localStorage.posts||null)');
+  await evaluate(`localStorage.social="true";localStorage.posts=JSON.stringify(${JSON.stringify(posts)});JSON.stringify(true)`);
+  try{await run(async()=>evaluate('JSON.stringify(JSON.parse(localStorage.posts))'))}
+  finally{await evaluate(`for(const k of ["social","groupApproval","deadButtons","earlyPress","gs-7001"])localStorage.removeItem(k);for(const k of Object.keys(localStorage))if(k.startsWith("relation."))localStorage.removeItem(k);${saved===null?'localStorage.removeItem("posts")':`localStorage.posts=${JSON.stringify(saved)}`};JSON.stringify(true)`)}
+ };
+ await check('friend requests, birthdays and saved things are listed once each',async()=>{
+  assert.match(await fb('requests'),/^Rosa Request\tu\w+\t2 mutual friends\nSam Second\tu\w+\t3 weeks\nTess Third\tu\w+\t4 weeks$/);
+  assert.equal((await fb('requests','-n','1')).split('\n').filter(l=>/\tu/.test(l)).length,1);
+  const birthdays=await fb('birthdays');assert.match(birthdays,/^Ann Day\tu\w+\tDecember 22$/m);assert.match(birthdays,/^Bo Next\tu\w+\tDecember 24, 2001$/m);assert.doesNotMatch(birthdays,/Someone/);
+  const saved=(await fb('saved')).split('\n');
+  assert.match(saved[0],/^p\w+\tA saved post\tpost$/);assert.match(saved[1],/^p\w+\tA saved reel\tvideo$/);assert.equal(saved[2],'https://example.org/article\tAn article\tlink');assert.match(saved[3],/^p\w+/);
+ });
+ await check('friend requests are answered, and friends removed, only when asked for real',async()=>social([],async()=>{
+  const state=key=>evaluate(`JSON.stringify(JSON.parse(localStorage["relation.${key}"]||"null")?.relation||null)`);
+  assert.match(await fb('friend-accept','/relation.request','--dry'),/^dry: possible/);assert.equal(await state('request'),null);
+  assert.equal(await fb('friend-accept','/relation.request'),'friend request accepted');assert.equal(await state('request'),'friend');
+  assert.equal(await fb('friend-accept','/relation.request'),'already friends');
+  assert.match(await fb('unfriend','/relation.request','--dry'),/^dry: possible/);assert.equal(await state('request'),'friend');
+  assert.equal(await fb('unfriend','/relation.request'),'unfriended');assert.equal(await state('request'),'none');
+  assert.equal(await fb('unfriend','/relation.request'),'not friends');
+  await assert.rejects(()=>fb('friend-accept','/relation.request'),/no friend request from this person/);
+  await evaluate('localStorage.removeItem("relation.request");JSON.stringify(true)');
+  assert.equal(await fb('friend-decline','/relation.request'),'friend request declined');assert.equal(await state('request'),'none');
+  await assert.rejects(()=>fb('unfriend','Rosa Request'),/use a profile ref/);await assert.rejects(()=>fb('unfriend','/relation.friend','/relation.page'),/usage: unfriend/);
+ }));
+ await check('follow and unfollow work for pages and for friends, and repeat without effect',async()=>social([],async()=>{
+  const state=key=>evaluate(`JSON.stringify(JSON.parse(localStorage["relation.${key}"]))`);
+  assert.match(await fb('follow','/relation.page','--dry'),/^dry: possible/);
+  await evaluate('localStorage.earlyPress="true";JSON.stringify(true)');
+  assert.equal(await fb('follow','/relation.page'),'following');assert.equal((await state('page')).relation,'followed');
+  assert.equal(await fb('follow','/relation.page'),'already following');
+  assert.equal(await fb('unfollow','/relation.page'),'unfollowed');assert.equal((await state('page')).relation,'page');
+  assert.equal(await fb('unfollow','/relation.page'),'not following');
+  assert.equal(await fb('unfollow','/relation.friend'),'unfollowed');assert.deepEqual(await state('friend'),{relation:'friend',following:false});
+  assert.equal(await fb('unfollow','/relation.friend'),'not following');
+  assert.equal(await fb('follow','/relation.friend'),'following');assert.equal((await state('friend')).following,true);
+ }));
+ await check('a post is saved, unsaved and edited in place',async()=>social([{id:'100',text:'Old words',aud:'me'}],async posts=>{
+  const ref='/fixture/posts/100';
+  assert.match(await fb('save',ref,'--dry'),/^dry: possible/);assert.ok(!(await posts())[0].saved);
+  assert.equal(await fb('save',ref),'saved');assert.equal((await posts())[0].saved,true);assert.equal(await fb('save',ref),'already saved');
+  assert.equal(await fb('unsave',ref),'unsaved');assert.equal((await posts())[0].saved,false);assert.equal(await fb('unsave',ref),'not saved');
+  await evaluate('localStorage.earlyPress="true";JSON.stringify(true)');
+  assert.equal(await fb('edit',ref,'New words\nin two lines'),'edited');assert.equal((await posts())[0].text.replace(/\n+/g,'\n').trim(),'New words\nin two lines');
+ }));
+ await check('presses without effect and missing posts are never reported as done',async()=>social([{id:'100',text:'Keep me',aud:'me'}],async posts=>{
+  await evaluate('localStorage.deadButtons="true";JSON.stringify(true)');
+  await Promise.all([['friend-accept','/relation.request'],['friend-decline','/relation.request'],['unfriend','/relation.friend'],['unfollow','/relation.friend'],['follow','/relation.page'],['save','/fixture/posts/100']].map(args=>assert.rejects(()=>fb(...args),/not confirmed by facebook/,args.join(' '))));
+  /* the address of a missing post leads to the profile, whose first post is another one */
+  for(const args of [['edit','/fixture/posts/999','Overwritten'],['delete','/fixture/posts/999'],['save','/fixture/posts/999'],['comment','/fixture/posts/999','Lost']])await assert.rejects(()=>fb(...args),/post not found/);
+  assert.deepEqual(await posts(),[{id:'100',text:'Keep me',aud:'me'}]);
+ }));
+ await check('comments, replies and comment reactions reach the right comment',async()=>social([{id:'100',text:'Talk here',aud:'me',comments:[{by:'Ann',text:'First thought'},{by:'Bob',text:'Second thought'}]},{id:'101',text:'Slow',aud:'me',comments:[{by:'Ann',text:'Thanks a lot'}],later:[{by:'Bob',text:'Thanks'},{by:'Cy',text:'Look there',link:2}]}],async posts=>{
+  const ref='/fixture/posts/100',comments=async()=>(await posts())[0].comments;
+  await fb('comment',ref,'Mine');assert.deepEqual((await comments())[2],{by:'Me',text:'Mine'});
+  await fb('comment',ref,'Agreed','--reply','second THOUGHT');assert.deepEqual((await comments())[3],{by:'Me',text:'Bob Agreed',to:'Second thought'});
+  await assert.rejects(()=>fb('comment',ref,'Lost','--reply','thought'),/several comments contain that text/);
+  assert.match(await fb('react',ref,'haha','--comment','First thought'),/^reacted haha/);assert.equal((await comments())[0].reaction,'Haha');
+  assert.match(await fb('react',ref,'none','--comment','First thought'),/^reacted none/);assert.ok(!(await comments())[0].reaction);
+  assert.match(await fb('react','/fixture/posts/101','love','--comment','thanks'),/^reacted love/);assert.deepEqual((await posts())[1].comments.map(c=>c.reaction||null),[null,'Love',null]);
+  /* a link to another comment does not stand for the comment it is in */
+  assert.match(await fb('react','/fixture/posts/101','love','--comment','Look there'),/^reacted love/);assert.deepEqual((await posts())[1].comments.map(c=>c.reaction||null),[null,'Love','Love']);
+  /* a reply names the comment above it in its address: its reaction is not that comment's */
+  assert.match(await fb('react',ref,'love','--comment','Agreed'),/^reacted love/);assert.match(await fb('react',ref,'love','--comment','Second thought'),/^reacted love/);
+  assert.deepEqual((await comments()).map(c=>c.reaction||null),[null,'Love',null,'Love']);
+  assert.match(await fb('react',ref,'none','--comment','Second thought'),/^reacted none/);assert.match(await fb('react',ref,'none','--comment','Agreed'),/^reacted none/);
+  await assert.rejects(()=>fb('react',ref,'like','--comment',' '),/--comment needs text/);await assert.rejects(()=>fb('comment',ref,'Lost','--reply',''),/--reply needs text/);
+  const post=(await posts())[0];assert.ok(!post.reaction);assert.equal(post.comments.length,4);
+  assert.equal(await fb('comment',ref,'First thought 🎉'),'commented');assert.match(await fb('view',ref),/\tFirst thought 🎉$/m);
+  assert.equal(await fb('comment',ref,'see https://example.org/x'),'commented');
+  for(const [text,at] of [['First thought 🎉',4],['First thought',0]]){assert.match(await fb('react',ref,'wow','--comment',text),/^reacted wow/);assert.equal((await comments())[at].reaction,'Wow')}
+  assert.deepEqual((await comments()).map(c=>c.reaction||null),['Wow',null,null,null,'Wow',null]);
+ }));
+ await check('a post is shared with own words, and one is written to a group',async()=>social([{id:'100',text:'Worth sharing',aud:'me'}],async posts=>{
+  assert.match(await fb('post','Look at this','--share','/fixture/posts/100','--to','me','--dry'),/dry/);const before=await posts();assert.equal(before.length,1);assert.ok(!before[0].reaction&&!before[0].comments);
+  assert.match(await fb('post','Look at this','--share','/fixture/posts/100','--to','me'),/^posted\t/);
+  const [shared,original]=await posts();assert.equal(shared.shared,'100');assert.equal(shared.text,'Look at this');assert.equal(shared.aud,'me');assert.ok(!original.comments);
+  assert.match(await fb('post','--share','/fixture/posts/100','--to','me'),/^posted\t/);assert.equal((await posts())[0].text,'');
+  await assert.rejects(()=>fb('post','Hello group','--group','/groups/7001'),/not a member/);const count=(await posts()).length;await assert.rejects(()=>fb('post','Lost words','--group','/groups/7009'),/this group did not open/);assert.equal((await posts()).length,count);await evaluate('localStorage["gs-7001"]=JSON.stringify("joined");JSON.stringify(true)');
+  assert.match(await fb('post','Hello group','--group','/groups/7001'),/^posted\t/);const [group]=await posts();assert.equal(group.group,'7001');assert.equal(group.text,'Hello group');
+  await evaluate('localStorage.groupApproval="true";JSON.stringify(true)');assert.match(await fb('post','Held back','--group','/groups/7001'),/^pending\tp/);
+  await evaluate('localStorage.receiptMode=JSON.stringify("pending");JSON.stringify(true)');
+  try{assert.match(await fb('post','Held back too','--group','/groups/7001'),/^pending\tp/)}finally{await evaluate('localStorage.removeItem("receiptMode");localStorage.removeItem("groupApproval");JSON.stringify(true)')}
+  assert.match(await fb('post','Who is waiting for approval?','--group','/groups/7001'),/^posted\tp/);
+  await assert.rejects(()=>fb('post','x','--group','/groups/7001','--to','me'),/cannot be combined/);
+ }));
  await check('post audience shown as a captioned row can be changed',async()=>{
   await evaluate('localStorage.audienceRow="true";JSON.stringify(true)');
   try{

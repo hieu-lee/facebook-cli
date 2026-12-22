@@ -105,6 +105,15 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "group-apply" => crate::act::group_apply(d, &argv[1..], out).await,
         "group-leave" => crate::act::group_leave(d, &argv[1..], out).await,
         "friend-add" => crate::act::friend_add(d, &argv[1..], out).await,
+        "friend-accept" | "friend-decline" | "unfriend" | "follow" | "unfollow" => {
+            crate::social::person(d, &argv[1..], out, cmd).await
+        }
+        "requests" => crate::social::requests(d, &argv[1..], out).await,
+        "birthdays" => crate::social::birthdays(d, &argv[1..], out).await,
+        "saved" => crate::social::saved(d, &argv[1..], out).await,
+        "save" => crate::social::save(d, &argv[1..], out, true).await,
+        "unsave" => crate::social::save(d, &argv[1..], out, false).await,
+        "edit" => crate::social::edit(d, &argv[1..], out).await,
         "unsend" => crate::messenger::unsend(d, &argv[1..], out).await,
         "msgreact" => crate::messenger::msgreact(d, &argv[1..], out).await,
         "reply" => crate::messenger::reply(d, &argv[1..], _cwd, out).await,

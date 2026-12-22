@@ -194,7 +194,6 @@ assert.strictEqual(F.groupPath('https://www.facebook.com/somepage'), null);
  assert.deepStrictEqual([...m],[['/groups/1',{name:'Paris Hikers',info:['Public group · 2K members','Private group','2K members']}],['/groups/2',{name:'Solo',info:[]}]]);}
 console.log('js groupPath ok');
 assert.strictEqual(F.trunc('abcdef', 3), 'abc…');
-assert(F.ACT.test('Thích') && F.ACT.test('Reply') && !F.ACT.test('Hello'));
 console.log('js ok');
 
 // emoji must never be cut in half (a lone surrogate is invalid JSON for the Rust side)
@@ -533,7 +532,7 @@ console.log('js removed-newest ok');
     const ctx = vm.createContext({ window: {}, document: doc, location: { href: 'https://www.facebook.com/fixture/posts/1' }, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, URL, setTimeout });
     vm.runInContext(src, ctx);
     const G = ctx.window.__fb;
-    Object.assign(G, { sleep: async () => {}, waitFor: async f => f(), vtext: e => e?.text || [], num: () => 0, scrollerOf: () => null });
+    Object.assign(G, { sleep: async () => {}, waitFor: async f => f(), vtext: e => e?.text || [], num: () => 0, scrollerOf: () => null, commentText: a => a.text[2] });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx);
     return Array.from((await G.postView(n)).lines).filter(l => /^cu?\t/.test(l));
   };

@@ -15,6 +15,8 @@ READ
   photos <who> [--out dir] [-n 10 | --all]  protected profile-photo downloads
   Media output: d<TAB>directory, then numbered filenames; join them to form paths. Search names first and use a ref.
   notifs [-n 15]                     time, !=unread, text, ref
+  requests [-n 20] | birthdays   friend requests / birthdays today and next: name, ref, details
+  saved [-n 10]                      your saved things: ref or url, title, kind
 MESSENGER
   chats [-n 20] [--unread] [name]    ref, flags(! unread, g group, e e2ee), time, name, preview
   read <chat> [-n 20]                `# date` lines, then `HH:MM sender: text` ([img] [file], {emoji} reactions)
@@ -24,14 +26,17 @@ MESSENGER
   reply <chat> <text> --match text [--nth n] [--file path]...   reply to the (nth newest) message containing text (quotes it), then send like `send`
   unlock [-]                         once: restore end-to-end encrypted chats; PIN read from $FB_PIN or stdin
 ACT
-  post <text> [--img file]... [--video file]... [--to public|friends|me]   confirmed: posted<TAB>ref<TAB>path (pending<TAB>ref<TAB>path or pending: accepted, still publishing; do not retry)
-  comment <post> <text>
-  react <post> [like|love|care|haha|wow|sad|angry|none]
-  delete <post>                      your own posts only
+  post <text> [--img file]... [--video file]... [--to public|friends|me | --group <group>]   confirmed: posted<TAB>ref<TAB>path (pending<TAB>ref<TAB>path or pending: accepted, still publishing or held for a group admin; do not retry)
+  post [<text>] --share <post> [--to ...]   share a post on your feed; text only
+  comment <post> <text> [--reply <text of a comment>]
+  react <post> [like|love|care|haha|wow|sad|angry|none] [--comment <text of a comment>]
+  edit <post> <new text> | delete <post>   your own posts only
+  save | unsave <post> [--dry]
   group-join <group>                 join a group (reports joined / requested; membership questions come back as questions<TAB>n then q<TAB>text lines)
   group-apply <group> <answer>...    join a group by answering its membership questions in order (a choice question takes the option text)
   group-leave <group>                leave a group (reports not-a-member; a pending request is left alone)
   friend-add <ref|url|@handle|id>    send a friend request (reports existing friends / pending requests)
+  friend-accept | friend-decline | unfriend | follow | unfollow <ref|url|@handle|id> [--dry]   one at a time, idempotent; --dry only checks that it is possible
 BROWSER (fallback; named tabs are separate from normal commands)
   page <name> open <url> | snapshot [filter]   bounded text + refs; max 6 pages
   page <name> stories [story-url]     experimental story page; blocks known seen requests

@@ -23,9 +23,48 @@ function postNode(p){
  if(read('oldHeaderPartial')&&p.id==='100'){msg.removeAttribute('data-ad-rendering-role');s.querySelector('[data-ad-rendering-role=like_button]').removeAttribute('data-ad-rendering-role')}
  const full=()=>{msg.replaceChildren();if(read('inlineBody')){const span=document.createElement('span');span.textContent=p.text.slice(0,8);msg.append(span,document.createTextNode(p.text.slice(8)))}else if(read('emojiImages')){for(const part of p.text.split(/(\p{Extended_Pictographic})/u)){if(/\p{Extended_Pictographic}/u.test(part)){const i=document.createElement('img');i.alt=part;msg.append(i)}else msg.append(part)}}else msg.textContent=p.text};
  const body=()=>{if(read('collapsedBody')&&p.text.length>120){msg.textContent=p.text.slice(0,120)+'… ';msg.append(button(read('expandLabel')||'See more',()=>setTimeout(full,read('expandDelay')||0)))}else full()};
+ if(p.group&&read('groupApproval')){const note=document.createElement('div');note.textContent='Your post is pending approval';s.append(note)}
  if(read('delayedBody')&&p.id!=='100')setTimeout(body,1000);else body();
  s.querySelector('.time').onmouseover=e=>{if(read('recycleHover')&&s.dataset.post==='100'){s.dataset.post='200';msg.textContent='Hover recycled second post';e.currentTarget.href='/fixture/posts/200';return}if(s.dataset.post==='200'){e.currentTarget.href='/fixture/posts/200';return}if(read('oldUrlDeferred')&&p.id==='100'&&!read('publishAttempted'))return;e.currentTarget.href='/fixture/posts/'+p.id};
- const action=button('Options',()=>{const menu=document.createElement('div');menu.role='menu';const item=button('Move to trash',()=>{menu.remove();const d=dialog();d.append('Move to trash?',button('Move',()=>{posts=posts.filter(x=>x.id!==p.id);save('posts',posts);s.remove();d.remove()}),button('Cancel',()=>d.remove()))});item.role='menuitem';menu.append(item);document.body.append(menu)},'Actions for this post');action.setAttribute('aria-haspopup','menu');s.append(action);
+ const action=button('Options',()=>{const menu=document.createElement('div');menu.role='menu';const item=button('Move to trash',()=>{menu.remove();const d=dialog();d.append('Move to trash?',button('Move',()=>{posts=posts.filter(x=>x.id!==p.id);save('posts',posts);s.remove();d.remove()}),button('Cancel',()=>d.remove()))});item.role='menuitem';menu.append(item);
+  if(read('social')){
+   const entry=(text,fn)=>{const e=button(text,()=>{menu.remove();fn()});e.role='menuitem';menu.append(e)};
+   entry(p.saved?'Unsave post':'Save post',()=>{const set=()=>{if(read('deadButtons'))return;p.saved=!p.saved;save('posts',posts)};if(p.saved)set();else{const d=dialog();d.append('Save to',button('Done',()=>{set();d.remove()}))}});
+   entry('Edit post',()=>{if(read('earlyPress')){save('earlyPress',null);location.href='/fixture';return}const d=dialog(),tb=document.createElement('div');tb.role='textbox';tb.contentEditable='true';tb.innerText=p.text;d.append(tb,button('Save',()=>{p.text=tb.innerText;save('posts',posts);d.remove();full()}))});
+   menu.tabIndex=-1;menu.addEventListener('keydown',e=>{if(e.key==='Escape')menu.remove()});document.body.append(menu);menu.focus();return;
+  }
+  document.body.append(menu)},'Actions for this post');action.setAttribute('aria-haspopup','menu');s.append(action);
+ if(read('social')){
+  const mark=document.createElement('span');mark.dataset.adRenderingRole='share_button';mark.textContent='0';
+  const share=button('',()=>{const d=dialog();d.append(button('Share to Feed',()=>{d.remove();composer({shared:p.id})}))},'Share');share.append(mark);s.append(share);
+  /* comments, each with Like, a reaction picker and Reply; the post's own comment box comes last */
+  const box=(done,label)=>{const tb=document.createElement('div');tb.role='textbox';tb.contentEditable='true';tb.setAttribute('aria-label',label);tb.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();const t=tb.innerText.replace(/\u00a0/g,' ').trim();tb.innerText='';done(t)}};return tb};
+  const list=document.createElement('div');s.append(list);
+  const kinds=['Like','Love','Care','Haha','Wow','Sad','Angry'];let records={};const record=(c,url)=>({url:'https://www.facebook.com'+url,get 'viewer_feedback_reaction_info(x:1)'(){return c.reaction?{__ref:c.reaction}:null},'supported_reaction_infos(x:1)':{__refs:kinds}});
+  const show=()=>{list.replaceChildren();records={};(p.comments||[]).forEach((c,i)=>{
+   const a=document.createElement('div');a.role='article';a.setAttribute('aria-label','Comment by '+c.by);
+   const t=document.createElement('div');t.dir='auto';const parent=c.to&&p.comments.find(x=>x.text===c.to).by;
+   /* a reply starts with a link to whom it answers */
+   if(parent){const m=document.createElement('a');m.href='/'+parent;m.textContent=parent;t.append(m,c.text.slice(parent.length))}
+   /* Facebook draws emoji as images */
+   else for(const part of c.text.split(/(\p{Extended_Pictographic})/u)){if(/\p{Extended_Pictographic}/u.test(part)){const i=document.createElement('img');i.alt=part;t.append(i)}else t.append(part)}
+   if(c.link){const l=document.createElement('a');l.href='/fixture/posts/'+p.id+'?comment_id='+c.link;l.textContent=' (link)';t.append(l)}
+   const time=document.createElement('a');const above=c.to?p.comments.findIndex(x=>x.text===c.to)+1:0,url='/fixture/posts/'+p.id+'?comment_id='+(above||i+1)+(above?'&reply_comment_id='+(i+1):'');time.href=url;
+   /* replies come first in the data store, as they can on Facebook */
+   records=c.to?{['comment'+i]:record(c,url),...records}:{...records,['comment'+i]:record(c,url)};time.textContent='1h';
+   let picker=null;const set=k=>{c.reaction=k;save('posts',posts);picker?.remove();picker=null;like.setAttribute('aria-label',k?'Remove '+k:'Like')};
+   const like=button('',()=>set(c.reaction?null:'Like'),c.reaction?'Remove '+c.reaction:'Like');like.textContent='+';
+   /* as on Facebook the picker closes when the pointer leaves */
+   let closing;const stay=()=>clearTimeout(closing),leave=()=>{closing=setTimeout(()=>{picker?.remove();picker=null},200)};
+   like.addEventListener('mouseover',()=>{stay();if(picker)return;picker=document.createElement('div');picker.role='toolbar';picker.style='position:fixed;top:0;left:0';for(const k of kinds)picker.append(button(k,()=>set(k),k));like.before(picker);picker.addEventListener('mouseover',stay);picker.addEventListener('mouseout',leave)});like.addEventListener('mouseout',leave);
+   const more=button('>',()=>{},'React');more.setAttribute('aria-haspopup','dialog');
+   if(c.text.includes('https:')){const preview=document.createElement('div');preview.dir='auto';preview.textContent='Example Domain';a.append(t,preview)}else a.append(t);
+   a.append(time,like,more,button('Reply',()=>{const b=box(text=>{p.comments.push({by:'Me',text,to:c.text});save('posts',posts);show()},'Reply to '+c.by);b.textContent=c.by+'\u00a0';a.after(b)}));list.append(a)});store(records)};
+  show();
+  /* `later`: comments of a slow next page */
+  if(p.later&&location.pathname.endsWith('/posts/'+p.id)){const wait=document.createElement('div');wait.dataset.visualcompletion='loading-state';wait.textContent='...';s.append(wait);setTimeout(()=>{p.comments.push(...p.later);delete p.later;wait.remove();show()},4000)}
+  const main=box(text=>{(p.comments||=[]).push({by:'Me',text});save('posts',posts);show()},'Comment');setTimeout(()=>s.append(main),2000);
+ }
  const likeBtn=s.querySelector('.likeBtn');
  /* since late 2026 the label names the author, whether a reaction is selected or not */
  const paintLike=()=>{const who=read('reactionAuthor');likeBtn.setAttribute('aria-label',(p.reaction?'Remove '+p.reaction+(who?' from ':''):who?'React with Like to ':'Like')+(who?who+"'s post":''))};
@@ -41,16 +80,19 @@ function postNode(p){
  if(!read('decoyToolbar'))document.getElementById('decoyBar')?.remove();
  return s;
 }
-function render(){main.querySelectorAll('section').forEach(x=>x.remove());const id=location.pathname.match(/\/posts\/(\d+)/)?.[1];for(const p of posts.filter(p=>(!id||p.id===id)&&!(read('oldUnmounted')&&p.id==='100'&&!read('publishAttempted'))))main.append(postNode(p));}
+let postDialog=null;
+function render(){main.querySelectorAll('section').forEach(x=>x.remove());const id=location.pathname.match(/\/posts\/(\d+)/)?.[1];if(id&&read('social')&&!posts.some(p=>p.id===id)){history.replaceState(null,'','/fixture');return render()}if(id&&read('social')){if(!postDialog){postDialog=dialog();postDialog.style='max-height:80vh;overflow:auto'}postDialog.replaceChildren(...posts.filter(p=>p.id===id).map(postNode));return}for(const p of posts.filter(p=>(!id||p.id===id)&&!(read('oldUnmounted')&&p.id==='100'&&!read('publishAttempted'))))main.append(postNode(p));}
 /* the audience is a labelled button or, since late 2026, a row with a caption */
 function showAudience(b,name){if(read('audienceRow'))b.innerHTML='<div>Post audience</div><div>'+name+'</div>';else b.textContent=name}
-function composer(){
- const d=dialog(),tb=document.createElement('div');tb.role='textbox';tb.contentEditable='true';d.append(tb);let aud='friends';
+function composer(options){
+ const d=dialog(),shared=options?.shared,label=shared?'Share':read('postLabel')||'Post',tb=document.createElement('div');tb.role='textbox';tb.contentEditable='true';d.append(tb);let aud='friends';
  if(read('composerDraftText')!==null)tb.addEventListener('beforeinput',e=>{e.preventDefault();tb.innerText=read('composerDraftText')});
  const ab=button('Friends',()=>{const select=document.createElement('div');for(const [k,v]of [['public','Public'],['friends','Friends'],['me','Only me']]){const lab=document.createElement('label');lab.textContent=v;lab.onclick=()=>{aud=k};select.append(lab,document.createElement('br'))}select.append(button('Done',()=>{const replacement=ab.cloneNode(true);showAudience(replacement,{public:'Public',friends:'Friends',me:'Only me'}[aud]);replacement.onclick=ab.onclick;ab.replaceWith(replacement);if(read('retainedAudience'))select.style.display='none';else select.remove()}));d.append(select)},read('audienceRow')?null:'Audience. Friends');showAudience(ab,'Friends');d.append(ab);
  let attached=null;const fi=document.createElement('input');fi.type='file';fi.multiple=true;d.append(fi);fi.onchange=async()=>{for(const f of fi.files){if(!attached){const u=new Uint8Array(await f.arrayBuffer());let sum=0;for(const x of u)sum=(sum*31+x)%1000003;attached={name:f.name,type:f.type,size:f.size,sum}}if(f.type.startsWith('video')){const v=document.createElement('video');v.src=URL.createObjectURL(f);d.append(v)}else{const im=document.createElement('img');im.src=URL.createObjectURL(f);d.append(im)}}};
- const publish=button(read('postLabel')||'Post',async()=>{save('publishVisibility',getComputedStyle(publish).visibility);save('publishAttempted',true);let created=null;if(!read('failPublish')){created={id:String(Date.now()),text:tb.innerText,aud,receiptMode:read('receiptMode'),attached};posts=[created,...posts];save('posts',posts)}render();await fetch('/api/graphql/',{method:'POST',body:new URLSearchParams({fb_api_req_friendly_name:'ComposerStoryCreateMutation',variables:JSON.stringify(created)})});d.remove()},read('postLabel')||'Post');if(read('publishDisabled')){const group=document.createElement('div');group.setAttribute('aria-disabled','true');group.append(publish);d.append(group);if(read('publishDisabled')==='override')publish.setAttribute('aria-disabled','false')}else d.append(publish);const mutation=read('publishMutation');if(mutation)publish.addEventListener(mutation.event,()=>{const change=()=>{if(mutation.kind==='hide')publish.style.visibility='hidden';else if(mutation.kind==='disable')publish.setAttribute('aria-disabled','true');else if(mutation.kind==='rename'){publish.textContent='Other action';publish.setAttribute('aria-label','Other action')}else if(mutation.kind==='detach')publish.remove();else if(mutation.kind==='replace')publish.replaceWith(publish.cloneNode(true))};if(mutation.queued)setTimeout(change,0);else change()},{once:true});if(read('collapsedPublish'))publish.style.visibility='collapse';if(read('trailingControl'))d.append(button('More options',()=>save('wrongPublishTarget',true)));if(read('publishWaitsForText')){publish.setAttribute('aria-disabled','true');tb.addEventListener('input',()=>publish.setAttribute('aria-disabled',tb.innerText.trim()?'false':'true'))}if(read('composerNext')){publish.style.display='none';const nextLabel=read('nextLabel')||'Next';const next=button(nextLabel,()=>{save('nextClicked',true);tb.remove();next.remove();publish.style.display=''},nextLabel);if(read('nextWaitsForText')){next.setAttribute('aria-disabled','true');tb.addEventListener('input',()=>next.setAttribute('aria-disabled',tb.innerText.trim()?'false':'true'))}d.append(next)}tb.focus();if(read('composerFocusMoved')){const focus=tb.focus.bind(tb);tb.focus=()=>{focus();ab.focus();tb.focus=focus}}
+ const publish=button(label,async()=>{save('publishVisibility',getComputedStyle(publish).visibility);save('publishAttempted',true);let created=null;if(!read('failPublish')){created={id:String(Date.now()),text:tb.innerText,aud,shared,group:location.pathname.match(/^\/groups\/(\w+)/)?.[1],receiptMode:read('receiptMode'),attached};posts=[created,...posts];save('posts',posts)}render();await fetch('/api/graphql/',{method:'POST',body:new URLSearchParams({fb_api_req_friendly_name:'ComposerStoryCreateMutation',variables:JSON.stringify(created)})});d.remove()},label);if(read('publishDisabled')){const group=document.createElement('div');group.setAttribute('aria-disabled','true');group.append(publish);d.append(group);if(read('publishDisabled')==='override')publish.setAttribute('aria-disabled','false')}else d.append(publish);const mutation=read('publishMutation');if(mutation)publish.addEventListener(mutation.event,()=>{const change=()=>{if(mutation.kind==='hide')publish.style.visibility='hidden';else if(mutation.kind==='disable')publish.setAttribute('aria-disabled','true');else if(mutation.kind==='rename'){publish.textContent='Other action';publish.setAttribute('aria-label','Other action')}else if(mutation.kind==='detach')publish.remove();else if(mutation.kind==='replace')publish.replaceWith(publish.cloneNode(true))};if(mutation.queued)setTimeout(change,0);else change()},{once:true});if(read('collapsedPublish'))publish.style.visibility='collapse';if(read('trailingControl'))d.append(button('More options',()=>save('wrongPublishTarget',true)));if(read('publishWaitsForText')){publish.setAttribute('aria-disabled','true');tb.addEventListener('input',()=>publish.setAttribute('aria-disabled',tb.innerText.trim()?'false':'true'))}if(shared||read('composerNext')){publish.style.display='none';const nextLabel=read('nextLabel')||'Next';const next=button(nextLabel,()=>{save('nextClicked',true);tb.remove();next.remove();publish.style.display=''},nextLabel);if(read('nextWaitsForText')){next.setAttribute('aria-disabled','true');tb.addEventListener('input',()=>next.setAttribute('aria-disabled',tb.innerText.trim()?'false':'true'))}d.append(next)}tb.focus();if(read('composerFocusMoved')){const focus=tb.focus.bind(tb);tb.focus=()=>{focus();ab.focus();tb.focus=focus}}
 }
+/* a group that is gone leads to the profile, whose composer posts to the own feed */
+if(location.pathname==='/groups/7009')history.replaceState(null,'','/fixture');
 if(location.pathname==='/search/people/'){
  if(new URL(location.href).searchParams.get('q')==='Empty'){
   main.textContent='No results found';
@@ -267,7 +309,7 @@ if(location.pathname==='/search/people/'){
    const menu=document.createElement('div');menu.role='menu';const item=button('Leave group',()=>{menu.remove();const d=dialog();d.append('Leave this group?',button('Leave group',()=>{gs='out';save('gs-'+gid,gs);paint();d.remove()}),button('Cancel',()=>d.remove()))});item.role='menuitem';menu.append(item);document.body.append(menu);
   }
  };
- paint();head.append(jb);main.append(head);{const feed=document.createElement('div');feed.role='feed';const card=document.createElement('div');card.role='article';card.append(button('Joined',()=>{}));feed.append(card);main.append(feed)}
+ paint();head.append(jb);main.append(head);if(read('social')){const card=document.createElement('div');card.append(button('Write something...',composer),button('Photo',()=>{},'Photo/video'),button('Poll',()=>{},'Poll'));main.append(card);for(const p of posts.filter(p=>p.group===gid))main.append(postNode(p))}{const feed=document.createElement('div');feed.role='feed';const card=document.createElement('div');card.role='article';card.append(button('Joined',()=>{}));feed.append(card);main.append(feed)}
 }else if(location.pathname==='/marketplace/search/'){
  const wrap=document.createElement('div');
  const mk=(id,t,p,l)=>{const a=document.createElement('a');a.href='/marketplace/item/'+id+'/';for(const s of [t,p,l]){const sp=document.createElement('span');sp.textContent=s;a.append(sp)}return a};
@@ -276,6 +318,33 @@ if(location.pathname==='/search/people/'){
 }else if(location.pathname==='/groups/joins'){
  main.innerHTML='<a href="/groups/9" style="display:none">Hidden Group</a><a href="/groups/feed/">Your feed</a><a href="/groups/1"><span>Paris</span><span> Hikers</span></a><a href="/groups/1"><div>Private group · 2K members</div></a><a href="/groups/2" aria-label="Solo"><img alt="Solo" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a>';
  if(read('slowGroups')){const state={n:2,more:true};track('client:root:viewer:groups_tab:__GroupsCometAllJoinedGroupsSection_tab_groups_list_connection(orderby:[])',state);setTimeout(()=>{const a=document.createElement('a');a.href='/groups/3';a.textContent='Late Group';const view=document.createElement('a');view.href='/groups/3';view.textContent='View group';view.setAttribute('aria-label','View group');main.append(a,view)},6500);setTimeout(()=>Object.assign(state,{n:3,more:false}),5000)}
+}else if(location.pathname==='/friends/requests'){
+ /* the list has a scroll box of its own and grows as it is scrolled */
+ const pane=document.createElement('div');pane.style='height:200px;overflow:auto';main.append(pane);
+ const row=(name,href,info)=>{const c=document.createElement('div');c.style.height='150px';c.innerHTML='<a href="'+href+'"></a><a href="'+href+'">'+name+'</a>';const i=document.createElement('span');i.textContent=info;c.append(i,button('Confirm',()=>{},'Confirm '+name),button('Delete',()=>{},'Delete '+name));pane.append(c)};
+ row('Rosa Request','/rosa.request','2 mutual friends');row('Sam Second','/profile.php?id=77','3 weeks');pane.addEventListener('scroll',()=>row('Tess Third','/tess.third','4 weeks'),{once:true});
+}else if(location.pathname==='/events/birthdays'){
+ main.innerHTML='<h2>Today</h2><a href="/ann.day" aria-label="Ann Day, December 22">Ann Day</a><h2>Upcoming</h2><a href="/bo.next" aria-label="Bo Next, December 24, 2001">Bo Next</a><a href="/later">Someone</a>';
+}else if(location.pathname==='/saved'){
+ const things={a:['https://www.facebook.com/groups/9/posts/55','A saved post','POST'],b:['https://www.facebook.com/reel/88/','A saved reel','VIDEO'],c:['https://example.org/article','An article','LINK']},records={'client:root:viewer:saver_info:__CometSaveDashboardAllItems_all_saves_connection':{edges:{__refs:['ea','eb','ec','ed']},page_info:{__ref:'page'}},page:{has_next_page:false}};
+ for(const [k,[url,title,kind]] of Object.entries(things))Object.assign(records,{['e'+k]:{node:{__ref:'n'+k}},['n'+k]:{savable:{__ref:'s'+k}},['s'+k]:{savable_permalink:url,savable_default_category:kind,savable_title:{__ref:'t'+k}},['t'+k]:{text:title}});
+ /* the saved thing itself is gone, its post is not */
+ Object.assign(records,{ed:{node:{__ref:'nd'}},nd:{savable:null,story_pointer:{__ref:'pd'}},pd:{'url(site:"www")':'https://www.facebook.com/fixture/posts/77'}});store(records);
+}else if(/^\/relation\.\w+$/.test(location.pathname)){
+ /* a profile whose relation buttons follow the state in localStorage */
+ const key=location.pathname.slice(1),head=document.createElement('div');main.append(head);main.insertAdjacentHTML('beforeend','<div role="tablist">Posts</div><div role="list"></div>');main.lastChild.append(button('Follow',()=>{throw Error('suggested person followed')}));
+ const state=read(key)||{relation:key.split('.')[1],following:true};
+ /* `earlyPress`: the first press comes before the page is ready */
+ const set=change=>{if(read('deadButtons'))return;if(read('earlyPress')){save('earlyPress',null);return}Object.assign(state,change);save(key,state);draw()};
+ const menu=entries=>{const m=document.createElement('div');m.role='menu';m.tabIndex=-1;for(const [t,fn] of entries){const e=button(t,()=>{m.remove();fn()});e.role='menuitem';m.append(e)}m.onkeydown=e=>{if(e.key==='Escape')m.remove()};document.body.append(m);m.focus()};
+ const draw=()=>{head.replaceChildren();
+  if(state.relation==='request')head.append(button('Respond',()=>{}),button('Confirm request',()=>set({relation:'friend'})),button('Delete request',()=>set({relation:'none'})));
+  if(state.relation==='friend')head.append(button('Friends',()=>menu([['Edit friend list',()=>{}],state.following?['Unfollow',()=>set({following:false})]:['Follow',()=>set({following:true})],['Unfriend',()=>{const d=dialog();d.append('Unfriend?',button('Confirm',()=>{d.remove();set({relation:'none'})}),button('Cancel',()=>d.remove()))}]])));
+  if(state.relation==='none')head.append(button('Add friend',()=>{}));
+  if(state.relation==='page')head.append(button('Follow',()=>set({relation:'followed'})));
+  if(state.relation==='followed')head.append(button('Following',()=>{const d=dialog();let off=false;for(const t of ['Default','Unfollow']){const l=document.createElement('label');l.textContent=t;l.onclick=()=>{off=t==='Unfollow'};d.append(l)}d.append(button('Update',()=>{d.remove();if(off)set({relation:'page'})}),button('Cancel',()=>d.remove()))}));
+ };
+ draw();
 }else if(location.pathname==='/notifications/'){
  main.remove();const list=document.createElement('div');list.role='list';document.body.append(list);
  const item=(href,...parts)=>{const li=document.createElement('div');li.role='listitem';const a=document.createElement('a');a.href=href;for(const p of parts)a.append(typeof p==='string'?Object.assign(document.createElement('div'),{textContent:p}):p);li.append(a);list.append(li)};

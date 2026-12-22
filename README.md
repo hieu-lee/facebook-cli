@@ -77,6 +77,8 @@ Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a U
 | `stories <who> [--out dir] [-n N]` | download visible stories in a protected session |
 | `photos <who> [--out dir] [-n 10 \| --all]` | download visible profile photos in a protected session |
 | `notifs [-n]` | time, unread flag, text, ref |
+| `requests [-n 20]`, `birthdays` | friend requests waiting for you, and birthdays of today and the next days: name, ref, details |
+| `saved [-n 10]` | your saved things: ref (or URL outside Facebook), title, kind |
 
 | Messenger | |
 |---|---|
@@ -88,14 +90,17 @@ Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a U
 
 | Act | |
 |---|---|
-| `post <text> [--img file]... [--video file]... [--to public\|friends\|me]` | verified `posted<TAB>ref<TAB>path` receipt; directly usable by `view`/`delete`; `pending<TAB>ref<TAB>path` or `pending` means Facebook accepted it and is still publishing, so do not retry |
-| `comment <post> <text>` | |
-| `react <post> [like\|love\|care\|haha\|wow\|sad\|angry\|none]` | idempotent |
-| `delete <post>` | your own posts |
+| `post <text> [--img file]... [--video file]... [--to public\|friends\|me \| --group <group>]` | `--group` posts in a group; verified `posted<TAB>ref<TAB>path` receipt; directly usable by `view`/`delete`; `pending<TAB>ref<TAB>path` or `pending` means Facebook accepted it and is still publishing it or holds it for a group admin, so do not retry |
+| `post [<text>] --share <post> [--to ...]` | shares a post on your feed, with text only; same receipt |
+| `comment <post> <text> [--reply <text>]` | `--reply` answers the one comment that contains that text |
+| `react <post> [like\|love\|care\|haha\|wow\|sad\|angry\|none] [--comment <text>]` | idempotent; `--comment` reacts to the one comment that contains that text |
+| `edit <post> <new text>`, `delete <post>` | your own posts |
+| `save <post>`, `unsave <post>` | idempotent; `--dry` only checks |
 | `group-join <group>` | idempotent; reports joined or requested; membership questions come back as `questions<TAB>n` then `q<TAB>text` lines |
 | `group-apply <group> <answer>...` | join by answering the membership questions in displayed order; a choice question takes the option text |
 | `group-leave <group>` | idempotent; a pending request is left alone |
 | `friend-add <ref\|url\|@handle\|id>` | idempotent; reports existing friends or a pending request; plain names are refused (search first, use the ref) |
+| `friend-accept`, `friend-decline`, `unfriend`, `follow`, `unfollow` `<ref\|url\|@handle\|id>` | idempotent (`friend-decline` reports when there is no request); `--dry` only checks that it is possible; plain names are refused |
 
 | Other | |
 |---|---|

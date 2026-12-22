@@ -1,6 +1,6 @@
 (()=>{
  const F=window.__fb;
- const {sleep,clean,vtext,waitFor,canon,groupPath,profilePath,addGroup,TIME,SPON,ACT,trunc,scrollerOf,num,storeList,busy}=F;
+ const {sleep,clean,vtext,waitFor,canon,groupPath,profilePath,addGroup,TIME,SPON,trunc,scrollerOf,num,storeList,busy}=F;
  const main=()=>document.querySelector('[role=main]');
  const tab=s=>String(s==null?'':s).replace(/[\t\r\n]+/g,' ');
  const abs=h=>{try{const u=new URL(h,location.href);return u.pathname+u.search}catch(e){return h}};
@@ -36,7 +36,9 @@
   const all=[...map.values()];if(order)all.sort(order);
   return Object.assign(all.slice(0,n),{ended,gaveUp,whole:!!ended&&all.length>=state.n});
  };
+ F.gather=gather;
  const cut=(rows,n)=>rows.ended===false&&rows.length<n?{note:'stopped early: facebook has more'}:{};
+ F.cut=cut;
  const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[đĐ]/g,'d').toLowerCase();
  // what a result link IS, so callers can offer the right actions. Exact route
  // segments and query keys only: /photoshop is a profile, story_fbid is a post.
@@ -349,8 +351,7 @@
   const com=await gather(n,()=>[...root.querySelectorAll('[role=article][aria-label]')].map(a=>{
    const c=vtext(a).filter(x=>x!=='·');
    const ti=c.findIndex((x,i)=>i<6&&TIME.test(x));
-   const end=c.findIndex((x,i)=>i>(ti<0?0:ti)&&ACT.test(x));
-   const body=c.slice(ti<0?1:ti+1,end<0?c.length:end).filter(x=>!/^(của tác giả|Author|Auteur|Top fan|Người hâm mộ.*)$/i.test(x)).join(' ');
+   const body=F.commentText(a);
    const lab=a.getAttribute('aria-label')||'';
    const nested=!!a.parentElement.closest('[role=article][aria-label]');
    const own=[...a.querySelectorAll('a[href]')].filter(x=>x.closest('[role=article][aria-label]')===a);
