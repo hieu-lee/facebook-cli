@@ -22,7 +22,7 @@
  const waitFor=async(f,ms=10000,step=60)=>{const t=Date.now();for(;;){let v;try{v=await f()}catch(e){}if(v)return v;if(Date.now()-t>ms)return null;await sleep(step);}};
  // The verified-badge tooltip is accessibility metadata that lands inside author headers; shorten it there only,
  // never in message text or drafts, which must compare and read back exactly.
- const shortBadge=s=>s.replace(/Accounts with a verified badge have been authenticated and can be Meta Verified subscribers or notable persons or brands\.?/gi,'Verified');
+ const shortBadge=s=>s.replace(/Accounts with a verified badge have been authenticated and can be Meta Verified subscribers or notable persons or brands\.?|Các tài khoản có huy hiệu đã xác minh đều .*?nổi tiếng\.?|^Tài khoản đã xác minh$|^Verified account$|^Compte vérifié$/gi,'Verified');
  const visible=e=>e.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==='visible';
  const enabled=e=>!e.matches(':disabled')&&e.closest('[aria-disabled="true" i],[aria-disabled="false" i]')?.getAttribute('aria-disabled').toLowerCase()!=='true';
  // Use application buttons: removing a modal leaves React's focus trap and state alive.
@@ -161,5 +161,20 @@
   const before=l.slice(sep+2,colon<0?l.length:colon).trim();
   return {t:tm[0],sender:before,text:colon>=0?clean(l.slice(colon+2)):''};
  };
- window.__fb={shortBadge,parseLabel,mergeChunks,press,sleep,clean,vtext,waitFor,visible,enabled,dismissRestore,postCards,postText,canon,groupPath,profilePath,addGroup,TIME,SPON,ACT,trunc,scrollerOf,num};
+ /* placeholder rows or a spinner: more content of this list is on its way */
+ const busy=(root,kinds='[role=progressbar],[data-visualcompletion=loading-state]')=>[...root.querySelectorAll(kinds)].some(visible);
+ /* Facebook's own data store knows how many entries of a list are loaded and whether more follow.
+    Returns a reader for the list whose record id matches `re`: {n,more}, or null when it is not tracked. */
+ const storeList=re=>{
+  let id=null;
+  return ()=>{
+   try{
+    const src=window.require('CometRelayEnvironment').getStore().getSource();
+    const read=i=>{const c=src.get(i),p=c?.page_info&&src.get(c.page_info.__ref);return c?.edges?.__refs&&typeof p?.has_next_page==='boolean'?{n:c.edges.__refs.length,more:p.has_next_page}:null};
+    if(!id)id=src.getRecordIDs().find(i=>re.test(i)&&read(i))||null;
+    return id?read(id):null;
+   }catch(e){return null}
+  };
+ };
+ window.__fb={busy,storeList,shortBadge,parseLabel,mergeChunks,press,sleep,clean,vtext,waitFor,visible,enabled,dismissRestore,postCards,postText,canon,groupPath,profilePath,addGroup,TIME,SPON,ACT,trunc,scrollerOf,num};
 })();

@@ -62,7 +62,7 @@ Cookies stay on your machine, in that profile, exactly like a browser session. A
 
 ## Commands
 
-Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a URL or a ref. `<chat>` is a Messenger nickname, exact Facebook friend name, chat/profile ref, thread id, `@handle` or profile/thread URL. Messenger nicknames can differ from Facebook names. If no chat name matches, an exact, unique friend name from a completed friend-list scan is used. Profile targets follow Facebook's own verified Open in Messenger link: encrypted thread IDs are not Facebook user IDs. Duplicate names or incomplete scans fail closed; use the profile ref or `@handle` to disambiguate. Existing chat-name matches take precedence; partial chat names still need a ref or `--fuzzy` for `send`/`unsend`. `<post>` is a ref, a `/path` or a URL.
+Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a URL or a ref. `<chat>` is a Messenger nickname, exact Facebook friend name, chat/profile ref, thread id, `@handle` or profile/thread URL. Messenger nicknames can differ from Facebook names. If no chat name matches, an exact, unique friend name from a completed friend-list scan is used. Profile targets follow Facebook's own verified Open in Messenger link: encrypted thread IDs are not Facebook user IDs. A chat name counts as unique once the 100 most recent chats, or all of them, were read. Duplicate names and scans that stop short fail closed; use the profile ref or `@handle` to disambiguate. Existing chat-name matches take precedence; partial chat names still need a ref or `--fuzzy` for `send`/`unsend`. `<post>` is a ref, a `/path` or a URL.
 
 | Read | |
 |---|---|
@@ -251,8 +251,10 @@ scripts/smoke.sh            # live read-only check against your logged-in profil
 
 The E2E harness intercepts requests in a disposable Chrome profile with fake cookies.
 It covers PIN dismissal, post extraction/receipts/audience/delete, ambiguous publish,
-and named-page input/isolation/stale refs. Evidence is saved in `target/e2e`
-(`report.json` and a screenshot); set `E2E_OUTPUT`, `CHROME`, or `FB` to override paths.
+and named-page input/isolation/stale refs. The checks run in parallel processes (`E2E_SHARDS`,
+default 4), each saving its evidence in `target/e2e/shard-N` (`report.json` and
+screenshots); set `E2E_OUTPUT`, `CHROME`, or `FB` to override paths. `E2E_ONLY=<part of a name>`
+with `node tests/e2e.mjs` runs single checks.
 For a real-account mutation check, explicitly run
 `scripts/live-acceptance.sh --live-post [fb-binary]`: it creates one unique Only-me
 post, verifies the receipt/body/audience, and trashes it (including cleanup on failure).

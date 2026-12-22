@@ -1,26 +1,42 @@
 (()=>{
  const F=window.__fb;
- const {sleep,clean,vtext,waitFor,canon,groupPath,profilePath,addGroup,TIME,SPON,ACT,trunc,scrollerOf,num}=F;
+ const {sleep,clean,vtext,waitFor,canon,groupPath,profilePath,addGroup,TIME,SPON,ACT,trunc,scrollerOf,num,storeList,busy}=F;
  const main=()=>document.querySelector('[role=main]');
  const tab=s=>String(s==null?'':s).replace(/[\t\r\n]+/g,' ');
  const abs=h=>{try{const u=new URL(h,location.href);return u.pathname+u.search}catch(e){return h}};
  // canonical path; keeps the query only where it identifies the target (profile.php?id=, permalink.php?story_fbid=&id=, photo?fbid=)
  const stripQ=h=>{const c=canon(h);return c.includes('?')?c:(c.replace(/\/$/,'')||'/');};
- // scroll the page until `collect()` yields n rows or growth stalls
- const gather=async(n,collect,ms=25000,sc=null,progress=null,finalize=null,order=null)=>{
-  const t0=Date.now();let last=0,stall=0;const map=new Map();
-  while(Date.now()-t0<ms){
+ /* Scroll the page until `collect()` yields n rows or the list ends. `list` names the list in the data
+    store, which makes the end exact; other lists end after 3s without progress, or 10s while Facebook
+    still shows a loading placeholder (the first page after a load can take over 5s). `long` lists get
+    four times `ms`; `patience` gives up (`gaveUp`) when no further row turns up for that long.
+    `progress` counts signs of life for the timeouts, `loaded` the entries on the page: rows by default.
+    `ended` on the result: true = Facebook has no more, false = it has, null = unknown; `whole`: every
+    entry of an ended list was seen. */
+ const gather=async(n,collect,{ms=25000,sc,progress,loaded,finalize,order,list,long=false,patience=Infinity}={})=>{
+  const t0=Date.now(),store=list?storeList(list):()=>null;let last='',moved=t0,ended=null,state=null,rows=0,found=t0,gaveUp=false;const map=new Map();
+  for(;;){
    for(const r of collect(map))if(!map.has(r.k))map.set(r.k,r);
+   state=store()||state;if(state)ended=!state.more;
+   const current=[progress?progress():map.size,state?.n,state?.more].join(),now=Date.now();
    if(map.size>=n)break;
-   const current=progress?progress():map.size;
-   if(current===last){if(++stall>=14)break;}else{stall=0;last=current;}
-   const el=typeof sc==='function'?sc():sc;
+   if(current!==last){last=current;moved=now;}
+   if(map.size!==rows){rows=map.size;found=now;}
+   if(rows&&now-found>=patience){gaveUp=true;break}
+   const idle=now-moved,waiting=busy(main()||document,'[data-visualcompletion=loading-state]');
+   /* everything is loaded, but a slow page can still be rendering it; some entries never become rows */
+   if(ended){if(idle>=((loaded?loaded():map.size)>=state.n?200:waiting||!map.size?5000:3000))break;}
+   else if(idle>=(ended===false||waiting?10000:3000))break;
+   if(now-t0>=(long?ms*4:ms))break;
+   const el=typeof sc==='function'?sc():null;
    if(el)el.scrollTop+=el.clientHeight*0.8;else window.scrollBy(0,innerHeight*0.8);
-   await sleep(220);
+   await sleep(150);
   }
   if(finalize?.())for(const r of collect(map,true))if(!map.has(r.k))map.set(r.k,r);
-  const rows=[...map.values()];if(order)rows.sort(order);return rows.slice(0,n);
+  const all=[...map.values()];if(order)all.sort(order);
+  return Object.assign(all.slice(0,n),{ended,gaveUp,whole:!!ended&&all.length>=state.n});
  };
+ const cut=(rows,n)=>rows.ended===false&&rows.length<n?{note:'stopped early: facebook has more'}:{};
  const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[đĐ]/g,'d').toLowerCase();
  // what a result link IS, so callers can offer the right actions. Exact route
  // segments and query keys only: /photoshop is a profile, story_fbid is a post.
@@ -35,7 +51,7 @@
   if(['watch','reel'].includes(segs[0])||has('videos')||has('video'))return 'video';
   return null;
  };
- F.search=async(n,clues=[],type='people')=>{
+ F.search=async(n,clues=[],type='people',filtered=false)=>{
   clues=clues.map(c=>normalize(c.trim()));
   const exposed=e=>{for(;e;e=e.parentElement){const s=getComputedStyle(e);if(e.hidden||s.display==='none'||s.visibility!=='visible'||Number(s.opacity)===0)return false}return true};
   const state=await waitFor(()=>{
@@ -45,8 +61,8 @@
   },12000);
   if(!state?.feed)return {rows:[],note:state?.empty?'no results':'no results loaded'};
   const feed=state.feed;
-  const pending=new Set(),dirty=new Set(),observed=new WeakSet(),signatures=new Set();let progress=0,signatureBytes=0,lastProgress=0,idle=0;
-  const queue=a=>{if(!observed.has(a)){observed.add(a);progress++}pending.add(a)};
+  const pending=new Set(),dirty=new Set(),observed=new WeakSet(),signatures=new Set();let progress=0,cards=0,signatureBytes=0,lastProgress=0,idle=0;
+  const queue=a=>{if(!observed.has(a)){observed.add(a);progress++;cards++}pending.add(a)};
   const scan=node=>{if(node.nodeType!==1)return;if(node.matches('[role=article]'))queue(node);for(const a of node.querySelectorAll('[role=article]'))queue(a)};
   scan(feed);
   const observer=new MutationObserver(records=>{for(const record of records){
@@ -73,7 +89,7 @@
    const rows=await gather(n,(seen,final=false)=>{
     if(progress===lastProgress)idle++;else{lastProgress=progress;idle=0}
     if(idle>=12&&dirty.size){for(const node of dirty)scan(node);dirty.clear()}
-    const found=[],added=new Set(),cards=final?[...pending].sort(compareNodes):pending;for(const a of cards){
+    const found=[],added=new Set();for(const a of final?[...pending].sort(compareNodes):pending){
     pending.delete(a);if(!a.isConnected||!feed.contains(a))continue;
     const rawLinks=[...a.querySelectorAll('a[href]')];let signature='';for(const link of rawLinks){const url=stripQ(link.href);if(signature.length+url.length+1>8192){signature='';break}signature+=url+'\n'}
     if(signature&&signature.length<=8192&&signatureBytes+signature.length<=4*1024*1024&&!signatures.has(signature)){signatures.add(signature);signatureBytes+=signature.length;progress++}
@@ -103,8 +119,10 @@
     if(seen.has(url)){if(order(row,seen.get(url))<0)seen.set(url,row);continue}
     added.add(url);found.push(row);
     if((final?found.length:seen.size+found.length)>=n)break;
-   }return found;},25000,null,()=>progress,()=>{for(const node of dirty)scan(node);dirty.clear();return pending.size>0},order);
-   return {rows:rows.map(r=>r.v),...(!rows.length&&clues.length?{note:'no matching results'}:{})};
+   }return found;},{progress:()=>progress,loaded:()=>cards,finalize:()=>{for(const node of dirty)scan(node);dirty.clear();return pending.size>0},order,
+    /* the store keeps the unfiltered results next to those of a filter chip */
+    list:filtered?null:/SearchCometResults_combined_results_connection/,patience:clues.length?10000:Infinity});
+   return {rows:rows.map(r=>r.v),...(!rows.length&&clues.length?{note:'no matching results'}:rows.gaveUp?{note:'stopped after 10s without another match'}:{})};
   }finally{observer.disconnect()}
  };
  // people search narrowed by the page's own Friends filter chip; when the
@@ -113,7 +131,7 @@
   const chip=await waitFor(()=>[...document.querySelectorAll('[role=main] [role=button],[role=main] [role=switch],[role=main] [role=checkbox]')].filter(b=>!b.closest('[role=feed],[role=article]')).find(b=>/^(Friends|Bạn bè|Amis)$/i.test(clean(b.innerText||b.getAttribute('aria-label')||''))),10000);
   let note;
   if(chip){chip.click();await sleep(1800);}else note='friends filter not offered by facebook here; showing all people';
-  const r=await F.search(n,clues,'people');
+  const r=await F.search(n,clues,'people',!!chip);
   if(note&&!r.err)r.note=r.note?r.note+'; '+note:note;
   return r;
  };
@@ -138,20 +156,23 @@
     if(!byPath.has(p)&&clues.every(c=>normalize(chunks.join(' ')).includes(c)))byPath.set(p,{title:rest[0]||'',price,loc:rest.slice(1).join(' · ')});
    }
    return [...byPath.entries()].map(([p,g])=>({k:p,v:[g.title,'https://www.facebook.com'+p,trunc([g.price,g.loc].filter(Boolean).join(' · '),120),'listing']}));
-  },25000,null,()=>{for(const a of document.querySelectorAll('[role=main] a[href*="/marketplace/item/"]'))loaded.add(stripQ(a.getAttribute('href')));return loaded.size});
+  },{progress:()=>{for(const a of document.querySelectorAll('[role=main] a[href*="/marketplace/item/"]'))loaded.add(stripQ(a.getAttribute('href')));return loaded.size}});
   return {rows:rows.map(r=>r.v),...(!rows.length&&clues.length?{note:'no matching results'}:{})};
  };
- F.friends=async(n)=>{
+ /* `ms`: a fixed time limit for a caller with more to do */
+ F.friends=async(n,ms)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="friends_mutual"]')||document.querySelector('[role=main] [role=tablist]'),12000);
   if(!ok)return {rows:[],complete:false,note:'no friends visible'};
-  await sleep(600);
+  /* the profile's own "mutual friends" tab links to itself, not to a friend */
+  const self=stripQ(location.href.replace(/\/friends(_all|_mutual)?\/?(?=$|[?#])/,''));
+  const mutual=root=>[...root.querySelectorAll('a[href*="friends_mutual"]')].map(m=>({m,base:stripQ(m.href.replace(/\/friends_mutual.*/,''))})).filter(x=>x.base!==self);
   const more=/^(?:More options for|Lựa chọn khác cho|Plus d.options pour) (.+)$/i;
   // Use the section's own heading, not a row/grid inferred from the number of cards.
   const friendRoot=()=>{
    const roots=new Set();
    for(const a of document.querySelectorAll('[role=main] a[href]')){
     if(!/\/friends\/?$/.test(new URL(a.href).pathname)||!/^(Friends|Bạn bè|Amis)$/i.test(clean(a.innerText)))continue;
-    for(let p=a.parentElement;p&&p!==main();p=p.parentElement){if(p.querySelector('a[href*="friends_mutual"]')){roots.add(p);break}}
+    for(let p=a.parentElement;p&&p!==main();p=p.parentElement){if(mutual(p).length){roots.add(p);break}}
    }
    const inner=[...roots].filter(r=>![...roots].some(other=>other!==r&&r.contains(other)));
    return inner.length===1?inner[0]:null;
@@ -167,8 +188,7 @@
     const k=stripQ(a.href),l=named.get(k);
     if(!l)named.set(k,[{a,text}]);else if(l.length<2)l.push({a,text});
    }
-   for(const m of scope.querySelectorAll('a[href*="friends_mutual"]')){
-    const base=stripQ(m.href.replace(/\/friends_mutual.*/,''));
+   for(const {m,base} of mutual(scope)){
     const link=named.get(base)?.find(x=>x.a!==m);
     if(!link)continue;
     out.push({k:base,v:[link.text,{r:'u',v:base},clean(m.innerText)]});
@@ -202,34 +222,34 @@
    if(bottom&&signature===lastSignature)bottomSince??=Date.now();else bottomSince=null;
    lastSignature=signature;
    return out;
-  });
-  return {rows:rows.map(r=>r.v),complete:!!listRoot&&listRoot.isConnected&&main()?.contains(listRoot)&&friendRoot()===listRoot&&hasCards&&!unparsed.size&&rows.length<n&&bottomSince!==null&&Date.now()-bottomSince>=2500&&!(listRoot||main())?.querySelector('[aria-busy="true"],[role=progressbar]')};
+  },{list:/FriendsListRenderer_pageItems_connection/,long:!ms,ms});
+  return {rows:rows.map(r=>r.v),...cut(rows,n),complete:!!listRoot&&listRoot.isConnected&&main()?.contains(listRoot)&&friendRoot()===listRoot&&hasCards&&!unparsed.size&&rows.length<n&&rows.ended!==false&&(rows.whole||bottomSince!==null&&Date.now()-bottomSince>=2500)&&!(listRoot||main())?.querySelector('[aria-busy="true"],[role=progressbar]')};
  };
  const linkShown=a=>{const s=getComputedStyle(a);return s.visibility==='visible'&&(a.getClientRects().length>0||s.display==='contents'&&!!clean(a.innerText))};
  F.groups=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] a[href*="/groups/"]'),12000);
   if(!ok)return {rows:[],note:'no groups visible'};
-  await sleep(600);
   /* details can render on a later scroll pass than the name, so merge every pass into one entry per group */
   const acc=new Map();
   const scan=()=>{
    for(const a of document.querySelectorAll('[role=main] a[href]')){
     const p=groupPath(a.getAttribute('href'));if(!p||!linkShown(a))continue;
     let lines=(a.innerText||'').split('\n').map(clean).filter(Boolean);
+    /* a labelled text link next to the name is the card's "View group" button */
+    if(acc.has(p)&&lines.length===1&&clean(a.getAttribute('aria-label')||'')===lines[0])continue;
     if(!lines.length)lines=[clean(a.getAttribute('aria-label')||a.querySelector('img[alt]')?.alt||'')].filter(Boolean);
     if(lines.length)addGroup(acc,p,lines);
    }
    return [...acc.keys()].map(k=>({k}));
   };
-  await gather(n,scan);
+  const list=await gather(n,scan,{list:/AllJoinedGroupsSection_tab_groups_list_connection/,long:true});
   /* the limit can be reached before the last link of a group renders: let it settle once */
   await sleep(300);scan();
-  return {rows:[...acc].slice(0,n).map(([k,g])=>[g.name,k,trunc(g.info.join(' · '),120)])};
+  return {rows:[...acc].slice(0,n).map(([k,g])=>[g.name,k,trunc(g.info.join(' · '),120)]),...cut(list,n)};
  };
  F.groupMembers=async(n)=>{
   const ok=await waitFor(()=>document.querySelector('[role=main] a[href]'),12000);
   if(!ok)return {rows:[],note:'no members visible'};
-  await sleep(600);
   /* role / join details can render on a later scroll pass than the name, so merge every pass into one entry per member */
   const acc=new Map();
   const scan=()=>{
@@ -250,26 +270,36 @@
    }
    return [...acc.keys()].map(k=>({k}));
   };
-  await gather(n,scan);
+  await gather(n,scan,{long:true});
   /* the limit can be reached before the details of the last member render: let them settle once */
   await sleep(300);scan();
   return {rows:[...acc].slice(0,n).map(([p,m])=>[m.name,{r:'u',v:p},trunc(m.info.join(' · '),120)])};
  };
  F.notifs=async(n)=>{
-  const ok=await waitFor(()=>document.querySelector('[role=main] [role=list] [role=listitem] a[href]')||document.querySelector('[role=list] [role=listitem] a[href]'),12000);
+  const items=()=>[...document.querySelectorAll('[role=list] [role=listitem]')];
+  const ok=await waitFor(()=>items().some(li=>li.querySelector('a[href]')),12000);
   if(!ok)return {rows:[],note:'no notifications'};
   await sleep(500);
-  const sc=document;
-  const rows=await gather(n,()=>[...document.querySelectorAll('[role=list] [role=listitem]')].map(li=>{
-   const a=li.querySelector('a[href]');if(!a)return null;
-   const unread=!![...a.querySelectorAll('[role=button]')].length;
-   const ch=vtext(a);
-   const ti=ch.findIndex(c=>TIME.test(c));
-   const time=ti>=0?ch[ti]:'';
-   const body=ch.filter((c,i)=>i!==ti&&!/^(Chưa đọc|Unread|Non lu)$/i.test(c)).join(' ').replace(/ ([:,.!?])/g,'$1');
-   const h=abs(a.href);
-   return {k:h+body,v:[time,unread?'!':'-',trunc(body,140),{r:'p',v:h}]};
-  }).filter(Boolean));
+  const UNREAD=/^(Chưa đọc|Unread|Non lu)$/i;let pressed=0;
+  const rows=await gather(n,()=>{
+   const out=[];
+   for(const li of items()){
+    const a=li.querySelector('a[href]');if(!a)continue;
+    const h=abs(a.href);if(/^\/notifications\/?(\?|$)/.test(h))continue; /* "See all" */
+    const buttons=new Set([...a.querySelectorAll('[role=button]')].flatMap(b=>vtext(b)));
+    const ch=vtext(a).filter(c=>!buttons.has(c));
+    const ti=ch.findIndex(c=>TIME.test(c));
+    const body=ch.filter((c,i)=>i!==ti&&!UNREAD.test(c)).join(' ').replace(/ ([:,.!?])/g,'$1');
+    const q=new URL(a.href).searchParams;
+    out.push({k:[stripQ(h),q.get('comment_id'),q.get('reply_comment_id'),body].join('\n'),v:[ti>=0?ch[ti]:'',ch.some(c=>UNREAD.test(c))?'!':'-',trunc(body,140),{r:'p',v:h}]});
+   }
+   /* older ones load only from their button, then by scrolling */
+   if(out.length<n&&Date.now()-pressed>3000){
+    const more=[...document.querySelectorAll('[role=button]')].find(b=>F.visible(b)&&/^(See previous notifications|Xem thông báo trước đó|(Voir|Afficher) les notifications précédentes)$/i.test(clean(b.innerText)));
+    if(more){pressed=Date.now();more.click()}
+   }
+   return out;
+  });
   return {rows:rows.map(r=>r.v)};
  };
  F.profile=async(n)=>{
@@ -328,7 +358,10 @@
    const author=stamp&&own.find(x=>vtext(x)[0]===c[0]&&(x.compareDocumentPosition(stamp)&Node.DOCUMENT_POSITION_FOLLOWING));
    const ref=author?profilePath(author.getAttribute('href'))||'':'';
    return {k:lab+body,ref,v:[(nested?'  ↳':'')+c[0],ti>=0?c[ti]:'',trunc(body,300)]};
-  }),20000,scEl);
+  }),{ms:20000,sc:scEl,
+   /* the store counts comments without their replies */
+   loaded:()=>[...root.querySelectorAll('[role=article][aria-label]')].filter(a=>!a.parentElement.closest('[role=article][aria-label]')).length,
+   list:/feed_location\(location:"[^"]*PERMALINK[^"]*"\):\w+TopLevelCommentListComponents_feedback_comments_connection/});
   for(const c of com){if(c.ref)lines.push('cu\t'+tab(c.ref));lines.push('c\t'+c.v.map(tab).join('\t'));}
   return {lines};
  };

@@ -222,7 +222,7 @@ console.log('js removed-newest ok');
         else if (!lazy) mounted = Math.min(total, mounted + 10);
       },
       querySelector: () => true,
-      querySelectorAll: () => Array.from({ length: mounted }, (_, i) => row(i)),
+      querySelectorAll: q => (q === '[role=row]' ? Array.from({ length: mounted }, (_, i) => row(i)) : []),
     };
     return g;
   };
@@ -230,7 +230,7 @@ console.log('js removed-newest ok');
     const F2 = { ...F, vtext: r => r.text };
     global.window = { __fb: F2 };
     global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: () => g };
-    global.getComputedStyle = () => ({ overflowY: 'auto', fontWeight: '400' });
+    global.getComputedStyle = () => ({ overflowY: 'auto', fontWeight: '400', visibility: 'visible' });
     new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
     return F2.chats(n);
   };
@@ -243,6 +243,44 @@ console.log('js removed-newest ok');
   const lazy = await run(mk(40, true), 400);
   assert.strictEqual(lazy.chats.length, 40); // pagination that lands after reaching the bottom is awaited
   assert.strictEqual(lazy.complete, true);
+  // Messenger's scroll box can sit inside the grid
+  const box = mk(26, false), rows = box.querySelectorAll;
+  const inner = await run({ parentElement: null, scrollHeight: 110, clientHeight: 110, querySelector: () => true, querySelectorAll: q => (q === 'div' ? [box] : q === '[role=row]' ? rows(q) : []) }, 400);
+  assert.deepStrictEqual([inner.chats.length, inner.complete], [26, true]);
+  // a row that is first drawn without its time or name is read again
+  const slow = mk(3, false), slowRows = slow.querySelectorAll;
+  let draws = 0;
+  slow.querySelectorAll = q => { const rows = slowRows(q); if (q === '[role=row]' && ++draws < 4) rows[1].text = draws < 3 ? [''] : ['Chat 1']; return rows; };
+  const redrawn = await run(slow, 400);
+  assert.deepStrictEqual(redrawn.chats.map(c => [c.name, c.time]), [['Chat 0', '1h'], ['Chat 1', '1h'], ['Chat 2', '1h']]);
+  // placeholders that never resolve: what loaded is returned, but not as the whole list
+  const stuck = mk(12, false), stuckRows = stuck.querySelectorAll;
+  const visible = { isConnected: true, getClientRects: () => [{}] };
+  stuck.querySelectorAll = q => (q.includes('loading-state') ? [visible] : q === '[role=row]' ? stuckRows(q) : []);
+  const part = await run(stuck, 400);
+  assert.deepStrictEqual([part.chats.length, part.complete], [12, false]);
+  // opening from the list: the rows on screen follow a jump back to the top only after a moment
+  {
+    const F2 = { ...F };
+    global.window = { __fb: F2 };
+    let top = 5000, shown = 5000;
+    const chatRow = i => ({ getAttribute: () => '/messages/e2ee/t/' + i + '/' });
+    const g = {
+      parentElement: null, clientHeight: 500, scrollHeight: 6000,
+      get scrollTop() { return top; },
+      set scrollTop(v) { top = Math.max(0, Math.min(v, 5500)); setTimeout(() => { shown = top; }, 80); },
+      querySelector: () => true,
+      querySelectorAll: q => (q === 'a[href]' ? Array.from({ length: 8 }, (_, i) => chatRow(Math.floor(shown / 100) + i)) : []),
+    };
+    global.document = { body: {}, querySelector: () => g, querySelectorAll: () => [] };
+    global.location = { pathname: '/messages/new/', href: 'https://www.facebook.com/messages/new/' };
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    const opened = [];
+    F2.spaOpen = async p => { opened.push(p); return true; };
+    F2.historyShown = async () => false;
+    assert.strictEqual(await F2.openFromList('/messages/e2ee/t/1/'), true);
+    assert.deepStrictEqual(opened, ['/messages/e2ee/t/1/']);
+  }
   console.log('js chats ok');
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;
@@ -569,7 +607,7 @@ console.log('js removed-newest ok');
     const ctx = vm.createContext({ window: { scrollBy: () => scans.next() }, document: doc, location: { href: 'https://www.facebook.com/groups/1/members' }, URL, setTimeout, Date, innerHeight: 800, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) });
     vm.runInContext(src, ctx);
     const G = ctx.window.__fb;
-    Object.assign(G, { sleep: async () => {}, waitFor: async f => f(), vtext: (e, visibleOnly) => e.text.filter(x => !(visibleOnly && x.hidden)).map(x => x.hidden ? x.t : x) });
+    Object.assign(G, { sleep: async () => {}, busy: () => false, waitFor: async f => f(), vtext: (e, visibleOnly) => e.text.filter(x => !(visibleOnly && x.hidden)).map(x => x.hidden ? x.t : x) });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx);
     return JSON.parse(JSON.stringify((await G.groupMembers(n)).rows));
   };

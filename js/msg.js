@@ -18,7 +18,13 @@
   return {id:idEl?idEl.getAttribute('data-message-id'):'',t,from:mine===true?'me':sender,sender,mine,text,att:[...new Set(att)].join(','),re:re.join('')};
  };
  window.__fb.parseMessage=parseArticle;
- const scroller=log=>{let p=log;while(p&&p!==document.body){if(p.scrollHeight>p.clientHeight+20&&/auto|scroll/.test(getComputedStyle(p).overflowY))return p;p=p.parentElement;}return null;};
+ const scrolls=e=>e.scrollHeight>e.clientHeight+20&&/auto|scroll/.test(getComputedStyle(e).overflowY);
+ // Messenger scrolls a chat list or message log from around it or, since late 2026, from a box inside it.
+ const scroller=log=>{
+  for(let p=log;p&&p!==document.body;p=p.parentElement)if(scrolls(p))return p;
+  let best=null;for(const e of log.querySelectorAll('div'))if(scrolls(e)&&(!best||e.scrollHeight>best.scrollHeight))best=e;
+  return best;
+ };
  window.__fb.scroller=scroller;
  // Scroll a (virtualized) log to its newest rows and wait until its last row stops changing, so the
  // caller never works on rows that were mounted before the jump.
@@ -49,7 +55,19 @@
   }
   return out;
  };
+ /* An encrypted chat shows a spinner while its messages are decrypted; false = still nothing after `ms`.
+    A log without either is an empty chat, unless the spinner is only about to be drawn. */
+ F.historyShown=async ms=>{
+  let empty=0;
+  return !!await waitFor(()=>{
+   const l=document.querySelector('[role=log]');
+   if(l?.querySelector('[role=article]'))return true;
+   if(!l||F.busy(l)){empty=0;return false}
+   empty||=Date.now();return Date.now()-empty>=1000;
+  },ms,100);
+ };
  F.read=async n=>{
+  await F.historyShown(15000);
   const log=document.querySelector('[role=log]');
   if(!log)return {msgs:[]};
   const sc=scroller(log);
@@ -60,13 +78,12 @@
   await waitFor(labelled,6000,100);
   const msgCount=l=>l.filter(m=>!m.d).length;
   let acc=snapshot(log);
-  let prev=-1,stable=0;
+  const t0=Date.now();let prev=-1,grew=t0;
   // scroll up until enough history is mounted; rows that get unmounted on the way stay in `acc`
-  for(let i=0;i<60&&msgCount(acc)<n+3;i++){
+  while(msgCount(acc)<n+3&&Date.now()-t0<45000){
    await dismissRestore();
    const have=msgCount(acc);
-   if(have===prev){if(++stable>=4)break;}else stable=0; // ~1s without growth = start of the conversation
-   prev=have;
+   if(have!==prev){prev=have;grew=Date.now()}else if(Date.now()-grew>=(F.busy(log)?8000:1000))break; // the start of the conversation
    if(sc)sc.scrollTop=0;else window.scrollTo(0,0);
    await sleep(250);
    await waitFor(labelled,3000,100);
@@ -85,20 +102,27 @@
   return {msgs:res.reverse()};
  };
  F.chats=async n=>{
-  await dismissRestore();
-  const g=await waitFor(async()=>{await dismissRestore();const g=document.querySelector('[role=grid]');return g&&g.querySelector('[role=row] a[href*="/t/"]')&&g},15000);
+  /* the list is readable behind a history prompt: only a prompt that keeps it from rendering is dismissed */
+  const grid=()=>{const g=document.querySelector('[role=grid]');return g&&g.querySelector('[role=row] a[href*="/t/"]')&&g};
+  const g=await waitFor(grid,3000)||await waitFor(async()=>{await dismissRestore();return grid()},12000);
   if(!g)return {err:'no chat list'};
+  /* names render before previews and times; a few rows never get any */
+  await waitFor(()=>{const rows=[...g.querySelectorAll('[role=row]')].slice(0,n);return rows.filter(r=>vtext(r).includes('·')).length>=rows.length*.7},3000);
   const sc=scroller(g)||g.parentElement;
+  /* a page that was asleep needs a moment to catch up with new messages */
   if(sc){sc.scrollTop=0;await sleep(400);}
   const atBottom=()=>!sc||sc.scrollTop+sc.clientHeight>=sc.scrollHeight-2;
   const seen=new Map();
-  let stall=0,prevSeen=-1,prevTop=-1,complete=false,bottomSeen=-1,bottomH=-1;
+  /* placeholder rows: older chats are on their way, or wait for the encrypted history to be unlocked */
+  const pending=()=>F.busy(g);
+  let stall=0,prevSeen=-1,prevTop=-1,complete=false,bottomSeen=-1,bottomH=-1,settled=Date.now();
   const t0=Date.now();
   // time-budgeted, not iteration-budgeted: a large account must actually be scanned, not truncated early
-  while(Date.now()-t0<20000){
+  const budget=Math.min(100000,Math.max(20000,n*500)); // Messenger delivers about three chats a second
+  while(Date.now()-t0<budget){
    for(const row of g.querySelectorAll('[role=row]')){
     const a=row.querySelector('a[href*="/t/"]');if(!a)continue;
-    const href=a.getAttribute('href');if(seen.has(href))continue;
+    const href=a.getAttribute('href'),known=seen.get(href);if(known?.name&&known.time)continue; /* a row is drawn in steps */
     const ch=vtext(row);
     const dot=ch.lastIndexOf('·');
     const time=dot>=0?ch[dot+1]||'':'';
@@ -111,19 +135,24 @@
    }
    // genuine exhaustion, checked BEFORE consulting `n`: a cap must never get mislabelled as the real end
    if(atBottom()){
-    // bottom of what is mounted so far: lazy pagination may still be fetching, so require one settled recheck
-    if(!sc||(seen.size===bottomSeen&&sc.scrollHeight===bottomH)){complete=true;break;}
-    bottomSeen=seen.size;bottomH=sc.scrollHeight;
-    await sleep(700);continue;
+    if(seen.size>=n&&pending())break;
+    // bottom of what is mounted so far: lazy pagination may still be fetching, so require a settled recheck
+    if(!sc||(seen.size===bottomSeen&&sc.scrollHeight===bottomH)){
+     if(!pending()){complete=true;break;}
+     if(Date.now()-settled>=6000)break;
+    }else settled=Date.now();
+    bottomSeen=seen.size;bottomH=sc?sc.scrollHeight:0;
+    /* go on as soon as the next chats arrive */
+    await waitFor(()=>!atBottom(),700,50);continue;
    }
    if(seen.size>=n)break;                 // enough for the caller; completeness stays unproven (false)
    // stuck = nothing new AND the list did not move: scrolling that still advances is progress, not a stall
    const top=sc?sc.scrollTop:0;
-   if(seen.size===prevSeen&&top===prevTop){if(++stall>=8)break;}else stall=0; // stuck short of the bottom: give up, unproven
+   if(seen.size===prevSeen&&top===prevTop){if(++stall>=24)break;}else stall=0; // stuck short of the bottom: give up, unproven
    prevSeen=seen.size;prevTop=top;
    // step by (less than) a viewport: a virtualized list unmounts rows it was scrolled past
    sc.scrollTop=Math.min(sc.scrollTop+Math.max(sc.clientHeight*0.7,100),sc.scrollHeight);
-   await sleep(300);
+   await sleep(100);
   }
   // a list cut to n rows is not the whole list, however far the scan got
   return {chats:[...seen.values()].slice(0,n),complete:complete&&seen.size<=n};
@@ -376,7 +405,30 @@
 
 ;(()=>{
  const F=window.__fb;
- const norm=p=>p.replace(/\/$/,'');
+ const {clean}=F,norm=p=>p.replace(/\/$/,'');
+ /* Scroll the chat list to a chat and open it there. True once it is open, false when that did not
+    work, 'stuck' when it was open already but its messages never came. */
+ F.openFromList=async path=>{
+  const g=await F.waitFor(()=>{const g=document.querySelector('[role=grid]');return g?.querySelector('[role=row] a[href]')&&g},15000),id=norm(path);
+  if(!g)return false;
+  if(norm(location.pathname)===id)return await F.historyShown(8000)?await F.threadReady():'stuck';
+  /* the rows on screen follow the scroll position with a delay */
+  const list=F.scroller(g);if(list){list.scrollTop=0;await F.sleep(400)}
+  const t0=Date.now();
+  let last='',moved=t0;
+  while(Date.now()-t0<45000){
+   if([...g.querySelectorAll('a[href]')].some(a=>norm(a.getAttribute('href'))===id)){
+    if(!await F.spaOpen(path))return false;
+    /* a slow decryption is waited for here: the chat's address would never show it */
+    await F.historyShown(20000);return true;
+   }
+   const sc=F.scroller(g),at=sc?sc.scrollTop+'/'+sc.scrollHeight:'';
+   if(at!==last){last=at;moved=Date.now()}else if(Date.now()-moved>=(F.busy(g)?10000:3000))return false; /* the end of the list */
+   if(sc)sc.scrollTop+=sc.clientHeight*.7;
+   await F.sleep(100);
+  }
+  return false;
+ };
  F.spaOpen=async path=>{
   if(!location.pathname.startsWith('/messages'))return false;
   await F.dismissRestore();
@@ -384,13 +436,18 @@
   if(norm(location.pathname)===id)return await F.threadReady();
   const a=[...document.querySelectorAll('[role=grid] a[href]')].find(a=>norm(a.getAttribute('href'))===id);
   if(!a)return false;
-  const oldFirst=(document.querySelector('[role=log]')||document).querySelector('[role=article]');
+  const log=()=>document.querySelector('[role=log]'),box=()=>document.querySelector('[role=textbox][contenteditable=true]');
+  /* a group's row starts with "Group chat: <name>", then the name */
+  const names=F.vtext(a.closest('[role=row]')||a).slice(0,2).map(clean).filter(Boolean),oldLog=log(),oldBox=box();
   F.press(a);
-  if(!await F.waitFor(()=>norm(location.pathname)===id,5000,30))return false;
-  // the old conversation must be replaced; otherwise report failure so the caller navigates for real
-  const swapped=await F.waitFor(()=>{const l=document.querySelector('[role=log]');const f=l&&l.querySelector('[role=article]');return f&&f!==oldFirst},12000,50);
-  if(!swapped)return false;
-  return await F.threadReady();
+  /* The address changes before the conversation does, and the old one may still be drawing its messages.
+     Messenger replaces both the log and the composer, and names the chat in the log's label: without all
+     of that a message could go to the wrong chat, so the caller navigates for real instead. */
+  const swapped=await F.waitFor(()=>{
+   const l=log(),b=box(),label=l?.getAttribute('aria-label');
+   return norm(location.pathname)===id&&l&&l!==oldLog&&b&&b!==oldBox&&(!label||names.some(n=>clean(label).includes(n)));
+  },12000,50);
+  return !!swapped&&await F.threadReady()&&norm(location.pathname)===id;
  };
 })();
 ;(()=>{

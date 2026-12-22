@@ -43,7 +43,9 @@ try{
  env={...process.env,FB_STATE:path.join(temp,'state'),FB_CDP:'ws://127.0.0.1:'+port+wsPath,FB_TIMEOUT:'40'};delete env.FB_SOCK;
  assert.match(await fb('status'),/logged in as 12345/);
  const failures=[];
- async function check(name,fn){if(process.env.E2E_ONLY&&!name.includes(process.env.E2E_ONLY))return;try{await fn();report.push({check:name,pass:true})}catch(e){failures.push(name);report.push({check:name,pass:false,error:e.message})}finally{if(name.startsWith('recipient nickname'))await evaluate('for(const key of Object.keys(localStorage))if(key.startsWith("recipient"))localStorage.removeItem(key);JSON.stringify(true)')}}
+ // E2E_SHARD=i/n runs every n-th check, starting with the i-th (from 0): a check sets up what it needs
+ const [shard,shards]=(process.env.E2E_SHARD||'0/1').split('/').map(Number);let index=0;
+ async function check(name,fn){if(index++%shards!==shard||process.env.E2E_ONLY&&!name.includes(process.env.E2E_ONLY))return;try{await fn();report.push({check:name,pass:true})}catch(e){failures.push(name);report.push({check:name,pass:false,error:e.message})}finally{if(name.startsWith('recipient nickname'))await evaluate('for(const key of Object.keys(localStorage))if(key.startsWith("recipient"))localStorage.removeItem(key);JSON.stringify(true)').then(()=>fb('stop'))/* its Messenger page */}}
  await check('recipient nickname bridge: friend name, profile ref, handle and URL',async()=>{
   await evaluate('localStorage.recipientMode="true";localStorage.restored="true";JSON.stringify(true)');
   const text='recipient identity check';
@@ -79,6 +81,16 @@ try{
   await assert.rejects(()=>fb('send','Alice','must not send'),/no chat.*exact friend/);
   assert.deepEqual(await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))'),before);
  });
+ await check('recipient nickname bridge: a friend list Facebook has not finished never sends',async()=>{
+  await evaluate('localStorage.recipientMode="true";localStorage.restored="true";localStorage.recipientStoreMore="true";JSON.stringify(true)');
+  const before=await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))');
+  await assert.rejects(()=>fb('send','Alice Nguyễn','must not send'),/could not finish scanning your friend list/);
+  assert.deepEqual(await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))'),before);
+ });
+ await check('recipient nickname bridge: a finished friend list may hold entries without a card',async()=>{
+  await evaluate('localStorage.recipientMode="true";localStorage.restored="true";localStorage.recipientStoreExtra="true";JSON.stringify(true)');
+  assert.match(await fb('send','Alice Nguyễn','not sent','--dry'),/^dry: .*not sent/);
+ });
  await check('recipient nickname bridge: unverified menu or foreign thread never sends',async()=>{
   await evaluate('localStorage.recipientMode="true";localStorage.restored="true";JSON.stringify(true)');
   const before=await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))');
@@ -97,6 +109,7 @@ try{
  });
  await check('recipient nickname bridge: incomplete chats never fall through to friends',async()=>{
   await evaluate('localStorage.recipientMode="true";localStorage.recipientChatIncomplete="true";localStorage.restored="true";JSON.stringify(true)');
+  await fb('stop'); // an open Messenger page has the old list
   await fb('chats','-n','5000');
   const before=await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))');
   await assert.rejects(()=>fb('send','Alice Nguyễn','must not fall through','--dry'),/could not finish scanning your chat list/);
@@ -443,6 +456,7 @@ try{
   }finally{await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(saved)});for(const k of ['collapsedBody','expandDelay','expandLabel'])localStorage.removeItem(k);JSON.stringify(true)`)}
  });
  await check('PIN modal send is single and confirmed in three locales',async()=>{for(const locale of ['en','vi','fr']){
+  await fb('stop'); // Messenger stays open between commands; a new one shows the prompt
   await evaluate(`localStorage.restored="false";localStorage.removeItem("unlocked");localStorage.locale=JSON.stringify("${locale}");JSON.stringify(true)`);
   // While history is locked a send must report blocked, never clear the
   // restore prompt by declining it on the user's behalf.
@@ -805,8 +819,24 @@ try{
   const text='multiline first\nsecond line';const receipt=await fb('post',text,'--to','me');assert.match(receipt,/^posted\tp[a-z0-9]+\t/);assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.posts)[0].text)'),text);await fb('delete',receipt.split('\t')[1]);
   assert.match(await fb('send','42',text),/^sent/);assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.messages).filter(x=>x==="multiline first\\nsecond line").length)'),1);
  });
+ await check('recipient nickname bridge: an encrypted chat that stays locked by address opens from the list',async()=>{
+  await evaluate('localStorage.recipientMode="true";localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.recipientAddressStuck="true";JSON.stringify(true)');
+  await fb('stop');
+  assert.match(await fb('read','https://www.facebook.com/messages/e2ee/t/900/','-n','3'),/me: Earlier message/);
+  await fb('stop');
+  assert.match(await fb('read','77','-n','3'),/me: Earlier message/); // another chat is open when it switches
+  assert.match(await fb('send','https://www.facebook.com/messages/e2ee/t/900/','confirmed from the list'),/^sent/);
+  assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.messages).filter(x=>x==="confirmed from the list").length)'),1);
+  assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.sentThread))'),'/messages/e2ee/t/900/');
+ });
+ await check('read waits for messages that are still being decrypted',async()=>{
+  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.slowHistory="true";JSON.stringify(true)');
+  await fb('stop');
+  try{assert.match(await fb('read','42','-n','3'),/me: Earlier message/)}finally{await evaluate('localStorage.removeItem("slowHistory");JSON.stringify(true)')}
+ });
  await check('message react and reply work through the message toolbar',async()=>{
-  await evaluate('localStorage.restored="true";JSON.stringify(true)');
+  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.removeItem("reactions");JSON.stringify(true)');
+  await fb('stop');
   assert.match(await fb('send','42','react target message'),/^sent/);
   assert.match(await fb('msgreact','42','love','--match','react target message'),/^reacted/);
   assert.match(await fb('read','42','-n','6'),/❤️/);
@@ -838,6 +868,30 @@ try{
  });
  await check('groups lists visible joined groups once with details',async()=>{
   assert.equal(await fb('groups','--urls'),'Paris Hikers\thttps://www.facebook.com/groups/1\tPrivate group · 2K members\nSolo\thttps://www.facebook.com/groups/2');
+ });
+ await check('posts take full text and permalink from the data store, and hover only when it is ambiguous',async()=>{
+  const saved=await evaluate('JSON.stringify(JSON.parse(localStorage.posts||"null"))');
+  const long='Stored story '.repeat(20)+'END 🎉',posts=[{id:'901',text:long,aud:'me'},{id:'902',text:'Same caption',aud:'me'},{id:'903',text:'Same caption',aud:'me'},{id:'904',text:'Also shared',aud:'me'}];
+  try{
+   // the text would never expand and the first timestamp never shows its link
+   await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(posts)});localStorage.collapsedBody="true";localStorage.expandDelay="600000";localStorage.storyStore="true";localStorage.sharedStories='[["905","Also shared"]]';JSON.stringify(true)`);
+   const rows=(await fb('posts','me','-n','4','--urls')).split('\n').map(r=>r.split('\t'));
+   assert.deepEqual(rows.map(r=>[r[0],r.at(-1)]),posts.map(p=>['/fixture/posts/'+p.id,p.text]));
+  }finally{await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(saved)});for(const k of ['collapsedBody','expandDelay','storyStore','sharedStories'])localStorage.removeItem(k);JSON.stringify(true)`)}
+ });
+ await check('lists wait for a slow next page and stop once Facebook has no more',async()=>{
+  await evaluate('localStorage.slowGroups="true";localStorage.timelineEnd="true";JSON.stringify(true)');
+  try{
+   assert.equal(await fb('groups','--urls'),'Paris Hikers\thttps://www.facebook.com/groups/1\tPrivate group · 2K members\nSolo\thttps://www.facebook.com/groups/2\t\nLate Group\thttps://www.facebook.com/groups/3');
+   const start=performance.now();assert.match(await fb('posts','me','-n','10'),/Existing profile post/);assert(performance.now()-start<8000,'a finished timeline ends the wait');
+  }finally{await evaluate('localStorage.removeItem("slowGroups");localStorage.removeItem("timelineEnd");JSON.stringify(true)')}
+ });
+ await check('friends of someone else wait for the cards behind the profile header',async()=>{
+  assert.match(await fb('friends','@late-friends'),/^Friend One\tu[a-z0-9]+\t2 mutual friends$/);
+ });
+ await check('notifications: unread flag, clean text and older ones',async()=>{
+  const rows=(await fb('notifs','-n','5')).split('\n').map(r=>r.split('\t').slice(0,3));
+  assert.deepEqual(rows,[['2 hours ago','!','Alice commented on your post.'],['4 days ago','-','Bob sent you a friend request.'],['5 days ago','-','Carol liked your photo.']]);
  });
  await check('native editing commands cut and undo redo instead of silent no-op',async()=>{
   const mod=process.platform==='darwin'?'Meta':'Ctrl';await fb('page','edit','open','https://www.facebook.com/fixture');
@@ -993,14 +1047,14 @@ try{
   const saved=await evaluate('JSON.stringify(localStorage.posts||null)');
   await evaluate('localStorage.posts=JSON.stringify([{id:"100",text:"Badge post",aud:"me",badge:true}]);JSON.stringify(true)');
   try{
-   const feed=await fb('feed');
+   const feed=await fb('feed','--refresh','-n','1');
    assert.ok(feed.includes('Verified'),'badge shortened to Verified');
    assert.ok(!feed.includes('Accounts with a verified badge'),'tooltip sentence gone');
   }finally{await evaluate(saved==='null'?'localStorage.removeItem("posts");JSON.stringify(true)':'localStorage.posts='+saved+';JSON.stringify(true)');}
  });
  await check('timeout drops uncertain page and close frees its name',async()=>{
   const original=env;env={...env,FB_STATE:path.join(temp,'timeout-state'),FB_TIMEOUT:'1'};
-  try{await fb('page','slow','open','https://www.facebook.com/fixture');await assert.rejects(()=>fb('page','slow','eval','new Promise(()=>{})'));await assert.rejects(()=>fb('page','slow','snapshot'));assert.equal(await fb('page','slow','close'),'closed');await fb('stop')}finally{env=original}
+  try{await fb('page','slow','open','https://www.facebook.com/fixture');await assert.rejects(()=>fb('page','slow','eval','new Promise(()=>{})'));await assert.rejects(()=>fb('page','slow','snapshot'));assert.equal(await fb('page','slow','close'),'closed')}finally{await fb('stop').catch(()=>{});env=original}
  });
  assert.deepEqual(failures,[],'E2E failures');
  assert.deepEqual(report.filter(x=>x.harnessError),[],'network interception errors');

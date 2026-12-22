@@ -28,6 +28,8 @@ pub struct Tab {
     gen_at: u64,
     /// what the tab last showed (e.g. "messages"); lets ops reuse a warm page
     pub kind: String,
+    /// when it went into the pool
+    parked: tokio::time::Instant,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     context: Option<StoryContext>,
 }
@@ -42,6 +44,7 @@ impl Tab {
             armed: false,
             gen_at: 0,
             kind: String::new(),
+            parked: tokio::time::Instant::now(),
             permit: None,
             context: None,
         }
@@ -118,6 +121,10 @@ pub struct Browser {
 }
 
 const MAX_IDLE: usize = 6;
+/// Warm pages of another kind left alone by `acquire_kind`.
+const KEEP_WARM: usize = 3;
+/// A frozen page misses what happens meanwhile: after this long it is loaded again.
+const WARM_FOR: Duration = Duration::from_secs(60);
 const LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Browser {
@@ -194,7 +201,9 @@ impl Browser {
         self.acquire_kind("").await
     }
 
-    /// Like `acquire`, but prefers an idle tab last released as `kind`.
+    /// Like `acquire`, but prefers an idle tab last released as `kind`. A tab of another kind is a
+    /// warm page that takes seconds to load again: it is only taken once several are idle. A page that
+    /// slept too long comes back without its kind, so the caller loads it again.
     pub async fn acquire_kind(self: &Arc<Self>, kind: &str) -> Res<Tab> {
         let permit = self
             .slots
@@ -207,7 +216,8 @@ impl Browser {
                 let mut idle = self.idle.lock().await;
                 match idle.iter().rposition(|t| t.kind == kind) {
                     Some(i) => Some(idle.remove(i)),
-                    None => idle.pop(),
+                    None if idle.len() < KEEP_WARM => None,
+                    None => Some(idle.remove(0)),
                 }
             };
             let Some(mut t) = popped else {
@@ -231,6 +241,9 @@ impl Browser {
             // a tab pooled before an account change shows the old account: drop it, never restamp it
             let current = t.gen_at == self.generation.load(std::sync::atomic::Ordering::SeqCst);
             if alive && current {
+                if t.parked.elapsed() > WARM_FOR {
+                    t.kind.clear();
+                }
                 t.permit = Some(permit);
                 return Ok(t);
             }
@@ -374,6 +387,7 @@ impl Browser {
             armed: true,
             gen_at: self.generation.load(std::sync::atomic::Ordering::SeqCst),
             kind: String::new(),
+            parked: tokio::time::Instant::now(),
             permit: None,
             context,
         };
@@ -426,6 +440,19 @@ impl Browser {
         }
     }
 
+    /// Close the pooled tabs of one kind: what they show is known to be outdated.
+    pub async fn close_kind(&self, kind: &str) {
+        let outdated: Vec<Tab> = self
+            .idle
+            .lock()
+            .await
+            .extract_if(.., |t| t.kind == kind)
+            .collect();
+        for t in outdated {
+            self.close(t).await;
+        }
+    }
+
     pub async fn idle_count(&self) -> usize {
         self.idle.lock().await.len()
     }
@@ -462,6 +489,7 @@ impl Browser {
         if idle.len() < MAX_IDLE && !self.stale(&t) {
             t.armed = false;
             t.permit = None;
+            t.parked = tokio::time::Instant::now();
             idle.push(t);
             return;
         }
@@ -545,15 +573,21 @@ impl Browser {
             return Err(format!("navigate: {e}"));
         }
         // a fragment-only change stays in the same document: no load event will ever come
-        if r.get("loaderId").is_none() {
+        let Some(loader) = r.get("loaderId").and_then(Value::as_str) else {
             return self.check_logged_in(t).await;
-        }
+        };
+        // the page being left (a new tab's blank one) can still report that it finished loading
+        let mut arrived = false;
         let deadline = tokio::time::sleep(Duration::from_secs(30));
         tokio::pin!(deadline);
         loop {
             tokio::select! {
                 ev = rx.recv() => match ev {
-                    Ok(ev) if ev.session.as_deref() == Some(&t.session) && ev.method == "Page.domContentEventFired" => return self.check_logged_in(t).await,
+                    Ok(ev) if ev.session.as_deref() == Some(&t.session) => match ev.method.as_str() {
+                        "Page.frameNavigated" => arrived |= ev.params["frame"]["loaderId"] == loader,
+                        "Page.domContentEventFired" if arrived => return self.check_logged_in(t).await,
+                        _ => {}
+                    },
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => return Err("chrome connection closed".into()),
@@ -745,6 +779,26 @@ mod tests {
                 if let Some(detail) = detail {
                     seen.lock().unwrap().push(format!("{method}:{detail}"));
                 }
+                if method == "Page.navigate" {
+                    // the blank page reports first; the requested one follows after 2s
+                    let event = |method: &str, params: Value| {
+                        Message::text(
+                            json!({"method": method, "params": params, "sessionId": "S"})
+                                .to_string(),
+                        )
+                    };
+                    let reply = json!({"id": req["id"], "result": {"loaderId": "new"}});
+                    let dcl = || event("Page.domContentEventFired", json!({}));
+                    let frame = |id| event("Page.frameNavigated", json!({"frame":{"loaderId":id}}));
+                    for message in [frame("old"), Message::text(reply.to_string()), dcl()] {
+                        ws.send(message).await.unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    for message in [frame("new"), dcl()] {
+                        ws.send(message).await.unwrap();
+                    }
+                    continue;
+                }
                 let result = match method {
                     "Page.setWebLifecycleState" if detail == Some(withheld_state) => continue,
                     "Page.setWebLifecycleState" if detail == Some(slow_state) => {
@@ -820,6 +874,50 @@ mod tests {
         assert_eq!(again.target, "T2");
         assert_eq!(b.idle_count().await, 0);
         assert!(calls(&log).contains(&"Target.closeTarget:T1".to_string()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn navigation_waits_for_the_requested_page_not_the_one_being_left() {
+        let (b, _log) = browser_with("", "").await;
+        let t = b.acquire().await.unwrap();
+        let start = tokio::time::Instant::now();
+        b.goto(&t, "https://www.facebook.com/").await.unwrap();
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_secs(2) && waited < Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_warm_page_is_kept_for_its_own_kind_until_several_are_idle() {
+        let (b, _log) = browser_with("", "").await;
+        let warm = b.acquire_kind("messages").await.unwrap();
+        b.release_as(warm, "messages").await;
+        let plain = b.acquire().await.unwrap();
+        assert_eq!(plain.target, "T2");
+        assert_eq!(b.acquire_kind("messages").await.unwrap().target, "T1");
+        for kind in ["a", "b", "c"] {
+            let t = b.new_tab(None).await.unwrap();
+            b.release_as(t, kind).await;
+        }
+        assert_eq!(
+            b.acquire().await.unwrap().target,
+            "T3",
+            "the oldest one goes"
+        );
+        b.close_kind("b").await;
+        assert_eq!(b.idle_count().await, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_that_slept_too_long_is_loaded_again() {
+        let (b, _log) = browser_with("", "").await;
+        for (slept, kind) in [(50, "messages"), (70, "")] {
+            let t = b.acquire_kind("messages").await.unwrap();
+            b.release_as(t, "messages").await;
+            tokio::time::advance(Duration::from_secs(slept)).await;
+            let again = b.acquire_kind("messages").await.unwrap();
+            assert_eq!((again.target.as_str(), again.kind.as_str()), ("T1", kind));
+            b.release_as(again, "messages").await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
