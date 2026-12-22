@@ -189,7 +189,11 @@
   const box=()=>document.querySelector('[role=textbox][contenteditable=true]');
   let tb=await waitFor(()=>box()||e2eeContinue(),8000,100);
   // a chat Facebook moved to end-to-end encryption: its Continue opens the secure chat with the same person
-  if(tb&&tb!==box()){F.press(tb);tb=await waitFor(box,15000,100);}
+  if(tb&&tb!==box()){
+   F.press(tb);tb=await waitFor(box,15000,100);
+   /* `send` tells a new message from the ones already there: they have to be there */
+   await F.historyShown(20000);
+  }
   if(!tb)return false;
   tb.focus();
   return document.activeElement===tb;
@@ -257,6 +261,7 @@
  F.attach=async(name,mime)=>{
   const parts=window.__fbUp||[];window.__fbUp=null;
   if(!parts.length)return 'no data';
+  if(!await F.focusComposer())return 'no composer';
   const image=/^image\//.test(mime);
   // images are pasted so that Messenger shows them as photos; the file input would send them as files
   const inp=image?await F.waitFor(()=>document.querySelector('[role=textbox][contenteditable=true]'),8000,100):await F.waitFor(()=>document.querySelector('input[type=file]'),8000,100);

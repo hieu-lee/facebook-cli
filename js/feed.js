@@ -105,7 +105,7 @@
     const dot=ch.indexOf('·');
     /* a Follow button and the time read out for screen readers are not part of the author */
     const actions=new Set([...u.querySelectorAll('[data-ad-rendering-role=profile_name] [role=button]')].map(b=>clean(b.innerText)));
-    const head=[...new Set(ch.slice(0,ti>=0?ti:(dot>0?dot:1)).map(shortBadge))].filter(c=>c!=='·'&&c.length>1&&!actions.has(c)&&!TIME.test(c.replace(/,$/,'')));
+    const head=[...new Set(ch.slice(0,ti>=0?ti:(dot>0?dot:1)).map(shortBadge))].filter(c=>c!=='·'&&c.length>1&&!actions.has(c)&&!TIME.test(c.replace(/,$/,''))&&!/\b20\d\d\b.*\d[:h]\d\d/.test(c)&&!/^(view post|xem bài viết|voir la publication)$/i.test(c));
     /* Shared-source headers follow the first timestamp; comments follow the post's reactions. */
     const reactions=g(u,'like_button');
     for(const profile of u.querySelectorAll('[data-ad-rendering-role=profile_name]')){

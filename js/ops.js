@@ -7,13 +7,13 @@
  // canonical path; keeps the query only where it identifies the target (profile.php?id=, permalink.php?story_fbid=&id=, photo?fbid=)
  const stripQ=h=>{const c=canon(h);return c.includes('?')?c:(c.replace(/\/$/,'')||'/');};
  /* Scroll the page until `collect()` yields n rows or the list ends. `list` names the list in the data
-    store, which makes the end exact; other lists end after 3s without progress, or 10s while Facebook
+    store, which makes the end exact; other lists end after `settle` ms without progress, or 10s while Facebook
     still shows a loading placeholder (the first page after a load can take over 5s). `long` lists get
     four times `ms`; `patience` gives up (`gaveUp`) when no further row turns up for that long.
-    `progress` counts signs of life for the timeouts, `loaded` the entries on the page: rows by default.
+    `settle` is the quiet time that ends a list without other evidence. `progress` counts signs of life for the timeouts, `loaded` the entries on the page: rows by default.
     `ended` on the result: true = Facebook has no more, false = it has, null = unknown; `whole`: every
     entry of an ended list was seen. */
- const gather=async(n,collect,{ms=25000,sc,progress,loaded,finalize,order,list,long=false,patience=Infinity}={})=>{
+ const gather=async(n,collect,{ms=25000,sc,progress,loaded,finalize,order,list,long=false,patience=Infinity,settle=3000}={})=>{
   const t0=Date.now(),store=list?storeList(list):()=>null;let last='',moved=t0,ended=null,state=null,rows=0,found=t0,gaveUp=false;const map=new Map();
   for(;;){
    for(const r of collect(map))if(!map.has(r.k))map.set(r.k,r);
@@ -25,8 +25,8 @@
    if(rows&&now-found>=patience){gaveUp=true;break}
    const idle=now-moved,waiting=busy(main()||document,'[data-visualcompletion=loading-state]');
    /* everything is loaded, but a slow page can still be rendering it; some entries never become rows */
-   if(ended){if(idle>=((loaded?loaded():map.size)>=state.n?200:waiting||!map.size?5000:3000))break;}
-   else if(idle>=(ended===false||waiting?10000:3000))break;
+   if(ended){if(idle>=((loaded?loaded():map.size)>=state.n?200:waiting||!map.size?5000:settle))break;}
+   else if(idle>=(ended===false||waiting?10000:settle))break;
    if(now-t0>=(long?ms*4:ms))break;
    const el=typeof sc==='function'?sc():null;
    if(el)el.scrollTop+=el.clientHeight*0.8;else window.scrollBy(0,innerHeight*0.8);
@@ -222,7 +222,7 @@
    if(bottom&&signature===lastSignature)bottomSince??=Date.now();else bottomSince=null;
    lastSignature=signature;
    return out;
-  },{list:/FriendsListRenderer_pageItems_connection/,long:!ms,ms});
+  },{list:/FriendsListRenderer_pageItems_connection/,long:!ms,ms,settle:4500/* more than `complete` asks for below, on a slow machine too */});
   return {rows:rows.map(r=>r.v),...cut(rows,n),complete:!!listRoot&&listRoot.isConnected&&main()?.contains(listRoot)&&friendRoot()===listRoot&&hasCards&&!unparsed.size&&rows.length<n&&rows.ended!==false&&(rows.whole||bottomSince!==null&&Date.now()-bottomSince>=2500)&&!(listRoot||main())?.querySelector('[aria-busy="true"],[role=progressbar]')};
  };
  const linkShown=a=>{const s=getComputedStyle(a);return s.visibility==='visible'&&(a.getClientRects().length>0||s.display==='contents'&&!!clean(a.innerText))};
@@ -303,7 +303,7 @@
   return {rows:rows.map(r=>r.v)};
  };
  F.profile=async(n)=>{
-  const m=await waitFor(()=>{const m=main();return m&&m.querySelector('[role=tablist]')&&m},15000);
+  const m=await waitFor(()=>{const m=main();return m&&m.querySelector('[role=tablist],h1')&&m},15000); /* some profiles have no tabs */
   if(!m)return {err:'profile not found / not accessible'};
   await sleep(700);
   const lines=[];

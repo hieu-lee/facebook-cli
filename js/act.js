@@ -40,6 +40,7 @@
    return null;
   },15000);
   if(!trigger)return 'no composer button';
+  await waitFor(()=>document.readyState==='complete'&&performance.now()>2500,6000,100);
   trigger.click();
   const d=await waitFor(()=>dialogs().find(d=>d.querySelector('[role=textbox]')),10000);
   if(!d)return 'composer did not open';
@@ -70,10 +71,12 @@
  F.composeAudience=async(kind)=>{
   const d=F.composeDialog();if(!d)return 'no composer';
   const visible=e=>F.visible(e)&&!e.closest?.('[aria-hidden=true],[hidden],[inert]');
-  const audienceButton=()=>{const dialog=F.composeDialog();return dialog&&[...dialog.querySelectorAll('[role=button]')].find(e=>visible(e)&&/\./.test(e.getAttribute('aria-label')||'')&&btnText(e).length>0&&btnText(e).length<30);};
+  /* a labelled button showing the audience, or (since late 2026) a row "Post audience" with the audience below */
+  const audienceButton=()=>{const dialog=F.composeDialog();return dialog&&[...dialog.querySelectorAll('[role=button]')].find(e=>visible(e)&&(/\./.test(e.getAttribute('aria-label')||'')&&btnText(e).length>0&&btnText(e).length<30||/^(Post audience|Đối tượng của bài viết|Audience de la publication)\n./i.test(btnText(e))));};
+  const chosen=b=>btnText(b).split('\n').pop().trim();
   const ab=audienceButton();
   if(!ab)return 'no audience button';
-  if(AUD[kind].test(first(ab.innerText)))return true;
+  if(AUD[kind].test(chosen(ab)))return true;
   ab.click();
   const visibleDialogs=()=>dialogs().filter(visible);
   const lab=await waitFor(()=>{
@@ -91,7 +94,7 @@
   if(!done)return 'audience confirmation button not found; nothing was posted';
   done.click();
   await sleep(200);
-  const current=await waitFor(()=>{const b=audienceButton();return b&&AUD[kind].test(first(b.innerText))},3000);
+  const current=await waitFor(()=>{const b=audienceButton();return b&&AUD[kind].test(chosen(b))},3000);
   return current?true:'audience change not confirmed; nothing was posted';
  };
  const setVal=(el,v)=>{const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const set=Object.getOwnPropertyDescriptor(proto,'value').set;set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
@@ -290,6 +293,23 @@
    return vtext(a).some(c=>clean(c).toLowerCase()===want);
   });
  };
+ /* The reaction of this account to the post on the page, from Facebook's data store: its place in the
+    reaction picker, -1 for none, undefined when the store does not tell. The button's label names the
+    author too and differs by language, so it cannot be relied on. */
+ const viewerReaction=()=>{
+  try{
+   const u=new URL(location.href),token=u.searchParams.get('story_fbid')||u.searchParams.get('fbid')||u.searchParams.get('v')||u.pathname.split('/').filter(Boolean).pop();
+   const src=window.require('CometRelayEnvironment').getStore().getSource();
+   /* the address holds either form of a post's id; both lead to the post's feedback record */
+   const here=r=>r.post_id===token||!!r.url?.includes(token)&&!r.url.includes('comment_id');
+   for(const id of token?src.getRecordIDs():[]){
+    const r=src.get(id);if(!r||!here(r))continue;
+    const f=r.feedback?.__ref?src.get(r.feedback.__ref):r,keys=Object.keys(f||{});
+    const own=keys.find(k=>k.startsWith('viewer_feedback_reaction_info')),all=keys.find(k=>k.startsWith('supported_reaction_infos'));
+    if(own&&f[all]?.__refs)return f[own]?f[all].__refs.indexOf(f[own].__ref):-1;
+   }
+  }catch(e){}
+ };
  F.likeInfo=async()=>{
   const m=await waitFor(()=>{const r=postRoot();return r&&r.querySelector('[data-ad-rendering-role=like_button]')},8000,100);
   if(!m)return null;
@@ -297,7 +317,7 @@
   l.scrollIntoView({block:'center'});
   const rc=l.getBoundingClientRect();
   const label=l.getAttribute('aria-label')||'';
-  return {x:rc.x+rc.width/2,y:rc.y+rc.height/2,label};
+  return {x:rc.x+rc.width/2,y:rc.y+rc.height/2,label,current:viewerReaction()};
  };
  F.likePress=()=>{const r=postRoot();const m=r&&r.querySelector('[data-ad-rendering-role=like_button]');const l=m&&(m.closest('[role=button]')||m);if(!l)return false;F.press(l);return true;};
 })();

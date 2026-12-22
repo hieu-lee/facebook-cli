@@ -49,8 +49,9 @@ Reject malformed response, foreign actor, external URL, missing/ambiguous eviden
 then read the exact created URL and full rendered body back before returning a ref.
 
 Facebook can also publish asynchronously: `story` is null and `story_id` is set, which
-its own composer treats as a pending post. That is acceptance, not failure. Reject a
-foreign actor in the id, wait about a minute for the post's own page to show the body,
+its own composer treats as a pending post. That is acceptance, not failure. The
+actor in the id can be another number of the same account and proves nothing: the path is
+built under the own profile, and reading the post back there is the proof. Wait about a minute for the post's own page to show the body,
 then report `posted`, or `pending` if it has not appeared. Never publish again.
 
 Fill must not change a covered control behind a modal. Check coverage before focus

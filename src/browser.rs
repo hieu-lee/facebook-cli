@@ -580,6 +580,9 @@ impl Browser {
         let mut arrived = false;
         let deadline = tokio::time::sleep(Duration::from_secs(30));
         tokio::pin!(deadline);
+        // events can be lost when many tabs are busy: now and then, look instead
+        let every = Duration::from_secs(2);
+        let mut look = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         loop {
             tokio::select! {
                 ev = rx.recv() => match ev {
@@ -592,9 +595,25 @@ impl Browser {
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => return Err("chrome connection closed".into()),
                 },
+                _ = look.tick() => if self.shows(t, loader).await {
+                    return self.check_logged_in(t).await;
+                },
                 _ = &mut deadline => return self.check_logged_in(t).await,
             }
         }
+    }
+
+    /// Has the document that `loader` names replaced the old one, and is it parsed?
+    async fn shows(&self, t: &Tab, loader: &str) -> bool {
+        let tree = self
+            .cdp
+            .call(Some(&t.session), "Page.getFrameTree", json!({}))
+            .await;
+        tree.is_ok_and(|tree| tree["frameTree"]["frame"]["loaderId"] == loader)
+            && self
+                .eval(t, "document.readyState!=='loading'")
+                .await
+                .is_ok_and(|parsed| parsed == Value::Bool(true))
     }
 
     /// After loading a Facebook page: the login form means the session is gone.
@@ -779,7 +798,7 @@ mod tests {
                 if let Some(detail) = detail {
                     seen.lock().unwrap().push(format!("{method}:{detail}"));
                 }
-                if method == "Page.navigate" {
+                if method == "Page.navigate" && req["params"]["url"] != "lost" {
                     // the blank page reports first; the requested one follows after 2s
                     let event = |method: &str, params: Value| {
                         Message::text(
@@ -799,7 +818,19 @@ mod tests {
                     }
                     continue;
                 }
+                if req["params"]["url"] == "lost" {
+                    // a navigation whose events never arrive
+                    let reply = json!({"id": req["id"], "result": {"loaderId": "lost"}});
+                    ws.send(Message::text(reply.to_string())).await.unwrap();
+                    continue;
+                }
                 let result = match method {
+                    "Page.getFrameTree" => json!({"frameTree":{"frame":{"loaderId":"lost"}}}),
+                    "Runtime.evaluate"
+                        if req["params"]["expression"] == "document.readyState!=='loading'" =>
+                    {
+                        json!({"result":{"value":true}})
+                    }
                     "Page.setWebLifecycleState" if detail == Some(withheld_state) => continue,
                     "Page.setWebLifecycleState" if detail == Some(slow_state) => {
                         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -884,6 +915,12 @@ mod tests {
         b.goto(&t, "https://www.facebook.com/").await.unwrap();
         let waited = start.elapsed();
         assert!(waited >= Duration::from_secs(2) && waited < Duration::from_secs(3));
+        let start = tokio::time::Instant::now();
+        b.goto(&t, "lost").await.unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "lost events are made up for"
+        );
     }
 
     #[tokio::test(start_paused = true)]

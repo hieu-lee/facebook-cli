@@ -117,8 +117,7 @@ pub async fn post(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> 
     same_account(&b, gen0)?;
     let r = async {
         let profile = crate::ops::profile_path(d, &b, "me").await?;
-        b.goto(&t, &format!("https://www.facebook.com{profile}")).await?;
-        ok(&b.eval(&t, "window.__fb.composeOpen()").await?)?;
+        open_composer(&b, &t, &profile).await?;
         if !text.is_empty() {
             ok(&b.eval(&t, "window.__fb.composeFocus()").await?)?;
             type_into(&b, &t, &text).await?;
@@ -200,6 +199,20 @@ pub async fn post(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> 
     r
 }
 
+/// Open the post composer of a profile. Pressed before the page is fully interactive, its button makes
+/// Facebook load another page instead, which ends the script. Nothing was typed by then: try again.
+async fn open_composer(b: &Browser, t: &Tab, path: &str) -> Res<()> {
+    let mut attempt = 0;
+    loop {
+        b.goto(t, &format!("https://www.facebook.com{path}"))
+            .await?;
+        match b.eval(t, "window.__fb.composeOpen()").await {
+            Err(e) if attempt < 2 && e.contains("navigated or closed") => attempt += 1,
+            opened => return ok(&opened?),
+        }
+    }
+}
+
 /// What a create response proves.
 #[derive(Debug, PartialEq)]
 enum Created {
@@ -210,29 +223,33 @@ enum Created {
     Pending(Option<String>),
 }
 
-/// The post a pending response will become. `story_id` is base64 of `S:_I<actor>:...:<post>`.
-fn future_post_path(story_id: &str, post_id: &Value, uid: &str) -> Res<Option<String>> {
+/// A Facebook story id in clear: `S:_I<actor>:<post>:<post>`.
+fn decoded_id(id: &str) -> String {
     use base64::Engine;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(story_id)
+    base64::engine::general_purpose::STANDARD
+        .decode(id)
         .ok()
         .and_then(|b| String::from_utf8(b).ok())
-        .unwrap_or_default();
-    let actor = decoded.split(':').nth(1).and_then(|p| p.strip_prefix("_I"));
-    match actor {
-        Some(a) if a != uid => return Err("creation actor mismatch".into()),
-        // An undecodable story id verifies no actor, so even a post_id beside
-        // it must not become a path under this uid: pending, not a guess.
-        None => return Ok(None),
-        Some(_) => {}
-    }
+        .unwrap_or_default()
+}
+
+fn id_actor(decoded: &str) -> Option<&str> {
+    decoded.split(':').nth(1)?.strip_prefix("_I")
+}
+
+/// The post a pending response will become. `story_id` is base64 of `S:_I<actor>:...:<post>`.
+fn future_post_path(story_id: &str, post_id: &Value, uid: &str) -> Option<String> {
+    let decoded = decoded_id(story_id);
+    // The actor in it can be another number of the same account (seen live 2026-12-22), so it proves
+    // nothing. The path is one of this account's own posts: reading it back proves the rest.
+    id_actor(&decoded)?;
     let post = match post_id {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         _ => decoded.rsplit(':').next().unwrap_or("").to_string(),
     };
     let valid = !post.is_empty() && post.chars().all(|c| c.is_ascii_alphanumeric());
-    Ok(valid.then(|| format!("/{uid}/posts/{post}")))
+    valid.then(|| format!("/{uid}/posts/{post}"))
 }
 
 /// None means a transient failure: Facebook's composer resubmits those by itself.
@@ -257,11 +274,17 @@ fn parse_created(body: &str, uid: &str) -> Res<Option<Created>> {
         let story = &create["story"];
         if story.is_null() {
             if let Some(id) = create["story_id"].as_str().filter(|id| !id.is_empty()) {
-                pending = Some(future_post_path(id, &create["post_id"], uid)?);
+                pending = Some(future_post_path(id, &create["post_id"], uid));
             }
             continue;
         }
-        if story["default_actor"]["id"].as_str() != Some(uid) {
+        // not every response names the actor; the story id always holds it
+        let id = decoded_id(story["id"].as_str().unwrap_or(""));
+        let actor = [&story["default_actor"]["id"], &story["actors"][0]["id"]]
+            .into_iter()
+            .find_map(Value::as_str)
+            .or_else(|| id_actor(&id));
+        if actor != Some(uid) {
             return Err("creation actor mismatch".into());
         }
         let path = crate::ops::fb_path(story["url"].as_str().ok_or("created story URL missing")?)
@@ -531,27 +554,28 @@ pub async fn comment(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     r
 }
 
-/// Which picker entry the button label ("Remove Love") names: the longest picker label it ends with
-/// (in Vietnamese "Yêu thích" also ends with "thích", so the longest match wins).
+/// Which picker entry a short label ("Remove Love") names: one word, then the reaction. A longer label
+/// also names the author, whose name can end like a reaction.
 fn current_reaction(label: &str, picker: &[String]) -> Option<usize> {
     let l = label.to_lowercase();
-    picker
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| !p.is_empty() && l.ends_with(p.as_str()))
-        .max_by_key(|(_, p)| p.len())
-        .map(|(i, _)| i)
+    let (_, reaction) = l.split_once(' ')?;
+    picker.iter().position(|p| p == reaction)
 }
 
-/// A reaction has landed only when the button shows a SELECTED state naming
-/// it. The neutral button reads exactly the first picker label ("Like"),
-/// which suffix-matches index 0 — so a suffix match alone would confirm a
-/// Like that never landed and bypass the retry.
-fn reaction_landed(label: &str, picker: &[String], idx: usize) -> bool {
-    picker
-        .first()
-        .is_some_and(|first| !first.is_empty() && label != first)
-        && current_reaction(label, picker) == Some(idx)
+/// The reaction selected on the post, as its place in the picker. Facebook's data store decides; without
+/// it only a label that is exactly the neutral "Like", or a word and a reaction ("Remove Love"), is
+/// understood: any other may be either, and pressing the button on a wrong guess would toggle it.
+fn selected(info: &Value, picker: &[String]) -> Res<Option<usize>> {
+    if let Some(current) = info["current"].as_i64() {
+        return Ok(usize::try_from(current).ok());
+    }
+    let label = info["label"].as_str().unwrap_or("").to_lowercase();
+    if picker.first().is_some_and(|like| *like == label) {
+        return Ok(None);
+    }
+    current_reaction(&label, picker)
+        .map(Some)
+        .ok_or_else(|| format!("cannot tell your current reaction from '{label}'"))
 }
 
 /// Join a group. Idempotent: already joined / already requested is reported,
@@ -851,9 +875,6 @@ pub async fn react(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
             info["x"].as_f64().ok_or("no like button")?,
             info["y"].as_f64().ok_or("no like button")?,
         );
-        let label0 = info["label"].as_str().unwrap_or("").to_lowercase();
-        // The picker labels are the language-independent reference: the button reads exactly like
-        // the first entry ("Like") when nothing is selected, and like "Remove <reaction>" otherwise.
         // The picker opens on hover after Facebook's own delay, which is not
         // fixed: hover and poll for it (one re-hover if it never comes)
         // instead of probing once after a fixed sleep. reactionPick anchors
@@ -873,29 +894,20 @@ pub async fn react(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
                 .collect(),
             _ => return Err("reaction picker did not open (nothing was changed)".into()),
         };
-        let label = label0.clone();
-        let liked = labels
-            .first()
-            .is_some_and(|first| !first.is_empty() && label != *first);
-        let current = if liked {
-            current_reaction(&label, &labels)
-        } else {
-            None
-        };
+        let current = selected(&info, &labels).map_err(|e| format!("{e} (nothing was changed)"))?;
         same_account(&b, gen0)?;
         if out.cancelled() {
             return Err("cancelled by client; reaction unchanged".into());
         }
         if idx == 7 {
-            if liked {
+            if current.is_some() {
                 ok(&b.eval(&t, "window.__fb.likePress()").await?)?;
-                // Verify it came off: the button label must change.
                 let deadline = std::time::Instant::now() + Duration::from_millis(6000);
                 let mut off = false;
                 while std::time::Instant::now() < deadline {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     let now = b.eval(&t, "window.__fb.likeInfo()").await?;
-                    if now["label"].as_str().unwrap_or("").to_lowercase() != label0 {
+                    if selected(&now, &labels) == Ok(None) {
                         off = true;
                         break;
                     }
@@ -905,7 +917,7 @@ pub async fn react(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
                 }
             }
         } else if current != Some(idx) {
-            // Click, then verify the button now names the picked reaction;
+            // Click, then verify that the post now has the picked reaction;
             // one full retry, then report honestly instead of success.
             let mut landed = false;
             for attempt in 0..2 {
@@ -929,8 +941,7 @@ pub async fn react(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
                 let deadline = std::time::Instant::now() + Duration::from_millis(6000);
                 loop {
                     let now = b.eval(&t, "window.__fb.likeInfo()").await?;
-                    let l = now["label"].as_str().unwrap_or("").to_lowercase();
-                    if reaction_landed(&l, &labels, idx) {
+                    if selected(&now, &labels) == Ok(Some(idx)) {
                         landed = true;
                         break;
                     }
@@ -1021,9 +1032,10 @@ mod tests {
                 Ok(Some(Created::Pending(None)))
             );
         }
+        // live format of 2026-12-22: another number of the same account, and no repeated post id
         assert_eq!(
-            pending(json!({"story":null,"story_id":id("S:_I8:55:55"),"post_id":"55"})),
-            Err("creation actor mismatch".to_string())
+            pending(json!({"story":null,"story_id":id("S:_I1483813998141601:55"),"post_id":"55"})),
+            want("55")
         );
     }
 
@@ -1061,7 +1073,7 @@ mod tests {
     }
 
     #[test]
-    fn current_reaction_prefers_the_longest_matching_label() {
+    fn a_short_label_names_the_selected_reaction() {
         let picker: Vec<String> = ["thích", "yêu thích", "thương thương", "haha"]
             .iter()
             .map(|s| s.to_string())
@@ -1073,19 +1085,21 @@ mod tests {
     }
 
     #[test]
-    fn reaction_landed_requires_a_selected_state() {
+    fn the_selected_reaction_comes_from_the_store_and_is_never_guessed() {
         let picker: Vec<String> = ["like", "love", "haha"]
             .iter()
             .map(|s| s.to_string())
             .collect();
-        // Neutral button reads exactly "like": suffix-matches index 0 but
-        // nothing is selected, so a missed click must not confirm.
-        assert!(!reaction_landed("like", &picker, 0));
-        assert!(!reaction_landed("like", &picker, 1));
-        // Selected states name the reaction in its remove form.
-        assert!(reaction_landed("remove like", &picker, 0));
-        assert!(reaction_landed("remove love", &picker, 1));
-        assert!(!reaction_landed("remove love", &picker, 0));
-        assert!(!reaction_landed("remove haha", &picker, 1));
+        let of = |v: Value| selected(&v, &picker);
+        // live labels of 2026-12-22: neutral and selected both name the author
+        let neutral = "React with Like to Love Haha's post";
+        assert_eq!(of(json!({"label": neutral, "current": -1})), Ok(None));
+        assert_eq!(of(json!({"label": neutral, "current": 1})), Ok(Some(1)));
+        assert!(of(json!({"label": neutral})).is_err());
+        assert_eq!(of(json!({"label": "Like"})), Ok(None));
+        assert_eq!(of(json!({"label": "Remove Like"})), Ok(Some(0)));
+        assert_eq!(of(json!({"label": "Remove Love"})), Ok(Some(1)));
+        assert!(of(json!({"label": ""})).is_err());
+        assert!(of(json!({"label": "React with Like to a post of Love"})).is_err());
     }
 }

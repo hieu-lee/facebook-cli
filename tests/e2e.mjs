@@ -14,7 +14,9 @@ const out=path.resolve(process.env.E2E_OUTPUT||path.join(root,'target/e2e'));
 await mkdir(out,{recursive:true});
 const temp=await mkdtemp(path.join(tmpdir(),'fb-e2e-'));
 const chrome=process.env.CHROME||({'darwin':'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','win32':'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'}[process.platform]||'google-chrome');
-const child=spawn(chrome,['--headless=new','--no-sandbox','--disable-gpu','--no-first-run','--remote-debugging-port=0','--user-data-dir='+path.join(temp,'chrome'),'about:blank'],{stdio:'ignore'});
+const child=spawn(chrome,['--headless=new','--no-sandbox','--disable-gpu','--no-first-run',
+ // as the CLI starts its own Chrome: background tabs must not be slowed down
+ '--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--remote-debugging-port=0','--user-data-dir='+path.join(temp,'chrome'),'about:blank'],{stdio:'ignore'});
 let socket,env,cancelHoverStarted=false,closed=false,storySeenRequests=0,photoQueryRequests=0,photoDetailRequests=0,mediaStallRequests=0;const report=[];let id=0;const pending=new Map(),detached=new Set(),targetSessions=new Map();
 class TargetClosed extends Error {}
 async function call(method,params={},sessionId){if(closed||detached.has(sessionId))throw new TargetClosed(method+' target closed');const n=++id;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(n);reject(Error(method+' timed out in '+(sessionId||'browser')))},15000);pending.set(n,{method,sessionId,resolve:v=>{clearTimeout(timer);resolve(v)},reject:e=>{clearTimeout(timer);reject(e)}});socket.send(JSON.stringify({id:n,method,params,sessionId}))})}
@@ -525,6 +527,22 @@ try{
   assert.match(await fb('react',ref,'like'),/^reacted like/);assert.equal(await state(),'Like');
   assert.match(await fb('react',ref,'none'),/^reacted none/);assert.equal(await state(),'none');
  });
+ await check('post reactions read the selected one from the data store, whatever the label says',async()=>{
+  const saved=await evaluate('JSON.stringify(JSON.parse(localStorage.posts||"null"))'),ref='/fixture/posts/100';
+  const state=()=>evaluate('JSON.stringify(JSON.parse(localStorage.posts)[0].reaction||"none")');
+  try{
+   await evaluate('localStorage.posts=JSON.stringify([{id:"100",text:"React here",aud:"me"}]);localStorage.reactionAuthor=JSON.stringify("Love Haha");JSON.stringify(true)');
+   assert.match(await fb('react',ref,'none'),/^reacted none/);assert.equal(await state(),'none');
+   for(const [kind,name] of [['like','Like'],['like','Like'],['haha','Haha'],['none','none']]){assert.match(await fb('react',ref,kind),new RegExp('^reacted '+kind));assert.equal(await state(),name)}
+  }finally{await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(saved)});localStorage.removeItem("reactionAuthor");JSON.stringify(true)`)}
+ });
+ await check('post audience shown as a captioned row can be changed',async()=>{
+  await evaluate('localStorage.audienceRow="true";JSON.stringify(true)');
+  try{
+   const [status,ref]=(await fb('post','row audience post','--to','me')).split('\t');assert.equal(status,'posted');
+   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.posts)[0].aud)'),'me');assert.equal(await fb('delete',ref),'deleted');
+  }finally{await evaluate('localStorage.removeItem("audienceRow");JSON.stringify(true)')}
+ });
  await check('post reactions wait out a slow picker',async()=>{
   await evaluate('localStorage.pickerDelay="1600";JSON.stringify(true)');
   const ref=(await fb('posts','me','-n','1')).split('\t')[0];
@@ -730,11 +748,14 @@ try{
   try{const result=await fb('post',text,'--to','me');assert.match(result,/^posted\t/);const [,ref]=result.split('\t');assert.ok((await fb('view',ref)).includes(text));await fb('delete',ref)}finally{await evaluate('localStorage.removeItem("emojiImages");JSON.stringify(true)')}
  });
  await check('invalid creation evidence never returns a post receipt',async()=>{
-  for(const mode of ['wrongActor','external','malformed','pendingForeign']){
+  const attempt=async(mode,run)=>{
    await evaluate(`localStorage.receiptMode=JSON.stringify("${mode}");JSON.stringify(true)`);
-   await assert.rejects(()=>fb('post','invalid receipt '+mode,'--to','me'));
-   await evaluate(`localStorage.posts=JSON.stringify(JSON.parse(localStorage.posts).filter(p=>p.text!=="invalid receipt ${mode}"));localStorage.removeItem("receiptMode");JSON.stringify(true)`);
-  }
+   try{await run(()=>fb('post','receipt '+mode,'--to','me'))}
+   finally{await evaluate(`localStorage.posts=JSON.stringify(JSON.parse(localStorage.posts).filter(p=>p.text!=="receipt ${mode}"));localStorage.removeItem("receiptMode");JSON.stringify(true)`)}
+  };
+  for(const mode of ['wrongActor','external','malformed'])await attempt(mode,post=>assert.rejects(post));
+  // a pending post can carry another number of the same account: reading it back on the own profile proves it
+  await attempt('pendingForeign',async post=>assert.match(await post(),/^posted\t/));
  });
  await check('fill rejects covered and non-text controls before editing',async()=>{
   await fb('page','fill','open','https://www.facebook.com/fixture');
@@ -867,6 +888,16 @@ try{
   assert.match(await fb('send','https://www.facebook.com/messages/e2ee/t/900/','confirmed from the list'),/^sent/);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.messages).filter(x=>x==="confirmed from the list").length)'),1);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.sentThread))'),'/messages/e2ee/t/900/');
+ });
+ await check('a chat moved to end-to-end encryption is continued for text and for a file',async()=>{
+  const png=path.join(temp,'moved.png');await writeFile(png,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64'));
+  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.e2eeMoved="true";JSON.stringify(true)');
+  try{
+   for(const extra of [[],['--file',png]]){await fb('stop');assert.match(await fb('send','42','moved chat','--dry',...extra),new RegExp('^dry: .*"moved chat".*"blobs":'+(extra.length?1:0)))}
+   // the same text is in the history, which shows only later: it must not pass for the new message
+   await fb('stop');assert.match(await fb('send','42','Earlier message'),/^sent/);
+   assert.deepEqual(await evaluate('JSON.stringify(JSON.parse(localStorage.messages))'),['Earlier message','Earlier message']);
+  }finally{await evaluate('localStorage.removeItem("e2eeMoved");JSON.stringify(true)');await fb('stop')}
  });
  await check('read waits for messages that are still being decrypted',async()=>{
   await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.slowHistory="true";JSON.stringify(true)');
@@ -1092,7 +1123,7 @@ try{
   }finally{await evaluate(saved==='null'?'localStorage.removeItem("posts");JSON.stringify(true)':'localStorage.posts='+saved+';JSON.stringify(true)');}
  });
  await check('timeout drops uncertain page and close frees its name',async()=>{
-  const original=env;env={...env,FB_STATE:path.join(temp,'timeout-state'),FB_TIMEOUT:'1'};
+  const original=env;env={...env,FB_STATE:path.join(temp,'timeout-state'),FB_TIMEOUT:'3'};
   try{await fb('page','slow','open','https://www.facebook.com/fixture');await assert.rejects(()=>fb('page','slow','eval','new Promise(()=>{})'));await assert.rejects(()=>fb('page','slow','snapshot'));assert.equal(await fb('page','slow','close'),'closed')}finally{await fb('stop').catch(()=>{});env=original}
  });
  assert.deepEqual(failures,[],'E2E failures');
