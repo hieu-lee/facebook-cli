@@ -239,6 +239,14 @@ async fn launch(p: &Plan, show: bool) -> Res<()> {
     ];
     if !show {
         args.push("--headless=new".into());
+        // Keep the background browser out of screen readers. A screen reader's use of the
+        // platform accessibility APIs switches Chromium's accessibility on from the platform
+        // side, headless or not, and --disable-renderer-accessibility alone does not stop
+        // that: it only freezes the mode the browser starts in. The platform-integration
+        // switch refuses that activation, so background page rescans cannot be announced.
+        // The visible sign-in browser keeps full accessibility.
+        args.push("--disable-renderer-accessibility".into());
+        args.push("--disable-platform-accessibility-integration".into());
     }
     args.push("about:blank".into());
     spawn_process(&p.exe, &args, p.windows, !show).await
