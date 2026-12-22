@@ -26,6 +26,9 @@
   let best=null;for(const e of log.querySelectorAll('div'))if(scrolls(e)&&(!best||e.scrollHeight>best.scrollHeight))best=e;
   return best;
  };
+ // the element that renders a message's action toolbar when focused. Messenger's roving focus leaves
+ // every message cell at tabindex -1 (live 2026-12-08); only the current one has 0
+ F.msgFocusable=a=>a.querySelector('[tabindex="0"]')||a.querySelector('[tabindex]:not([role=button])');
  window.__fb.scroller=scroller;
  // Scroll a (virtualized) log to its newest rows and wait until its last row stops changing, so the
  // caller never works on rows that were mounted before the jump.
@@ -508,7 +511,7 @@
   }
   if(!target)return match?'no recent message of yours contains that text':'no message of yours found';
   target.scrollIntoView({block:'center'});
-  const focusable=target.querySelector('[tabindex="0"]');
+  const focusable=F.msgFocusable(target);
   if(!focusable)return 'message cannot be focused';
   focusable.focus();
   // only a toolbar inside the chosen message counts
@@ -583,7 +586,7 @@
  // Focus a message and find one of its hover toolbar's buttons by label.
  F.msgToolbarBtn=async(a,re)=>{
   a.scrollIntoView({block:'center'});
-  const focusable=a.querySelector('[tabindex="0"]');
+  const focusable=F.msgFocusable(a);
   if(!focusable)return null;
   focusable.focus();
   return await waitFor(()=>{
