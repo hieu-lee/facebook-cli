@@ -13,6 +13,23 @@ let scripts=[{textContent:JSON.stringify({data:{bucket}})}];
 global.document={querySelectorAll:()=>scripts};
 (async()=>{
  assert.deepEqual(await story('one','owner',0),{items:[{story:1,part:1,kind:'Photo',url:'https://a.fbcdn.net/one.jpg'},{story:2,part:1,kind:'Video',url:'https://a.fbcdn.net/two.mp4'}]});
+ // every video: the HD file when Facebook lists one, whichever copy of the story has it
+ const clip=(id,...files)=>({__typename:'Video',id,playable_url:'https://a.fbcdn.net/'+id+'-sd.mp4',videoDeliveryResponseFragment:{videoDeliveryResponseResult:{progressive_urls:files.map(([quality,progressive_url])=>({progressive_url,metadata:{quality}}))}}});
+ const reel=(...media)=>({textContent:JSON.stringify({data:{reel:{id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:media.map((m,i)=>edge('v'+i,m))}}}})});
+ const sharp=clip('a',['SD','https://a.fbcdn.net/a-sd.mp4'],['HD','https://a.fbcdn.net/a-hd.mp4']),plain={__typename:'Video',id:'a',playable_url:'https://a.fbcdn.net/a-sd.mp4'};
+ const urls=async()=>(await story('v0','owner',0,false,'42')).items.map(x=>x.url);
+ scripts=[reel(sharp,clip('b',['SD','https://a.fbcdn.net/b-sd.mp4'],['HD',null]),clip('c'))];
+ assert.deepEqual(await urls(),['https://a.fbcdn.net/a-hd.mp4','https://a.fbcdn.net/b-sd.mp4','https://a.fbcdn.net/c-sd.mp4']);
+ for(const copies of [[sharp,plain],[plain,sharp],[{...sharp,playable_url:null},plain]]){scripts=copies.map(m=>reel(m));assert.deepEqual(await urls(),['https://a.fbcdn.net/a-hd.mp4'])}
+ // the manifest wins: its sharpest MP4 picture and its best sound, from the copy that has it
+ const track=(type,url,rate,size='')=>'<Representation id="1" bandwidth="'+rate+'" mimeType="'+type+'"'+size+' FBQualityLabel="x"><BaseURL>'+url+'</BaseURL></Representation>';
+ const full=(...tracks)=>{const m=clip('a',['SD','https://a.fbcdn.net/a-sd.mp4'],['HD','https://a.fbcdn.net/a-hd.mp4']);m.videoDeliveryResponseFragment.videoDeliveryResponseResult.dash_manifests=[{manifest_xml:'<MPD><Period><AdaptationSet>'+tracks.join('')+'</AdaptationSet></Period></MPD>'}];return m};
+ const picture=[track('video/mp4','https://a.fbcdn.net/360.mp4',900,' width="360" height="640"'),track('video/mp4','https://a.fbcdn.net/1080.mp4?a=1&amp;b=2',500,' width="1080" height="1920"'),track('video/mp4','https://a.fbcdn.net/1080-low.mp4',400,' width="1080" height="1920"'),track('video/webm','https://a.fbcdn.net/4k.webm',999,' width="2160" height="3840"')];
+ const sound=[track('audio/mp4','https://a.fbcdn.net/low.mp4',48),track('audio/mp4','https://a.fbcdn.net/high.mp4',72)];
+ const item=best=>[{story:1,part:1,kind:'Video',url:'https://a.fbcdn.net/a-hd.mp4',...(best&&{best})}],top='https://a.fbcdn.net/1080.mp4?a=1&b=2';
+ for(const [copies,best] of [[[full(...picture,...sound)],[top,'https://a.fbcdn.net/high.mp4']],[[full(...picture)],[top]],[[full(...sound)]],[[sharp,full(...picture,...sound)],[top,'https://a.fbcdn.net/high.mp4']]]){
+  scripts=copies.map(m=>reel(m));assert.deepEqual((await story('v0','owner',0,false,'42')).items,item(best));
+ }
  const filler=Array.from({length:100001},()=>({}));
  scripts=[{textContent:JSON.stringify({data:{bucket},filler})}];assert.deepEqual(await story('one','owner',0,false,'42'),{error:'story metadata incomplete'});
  scripts=[{textContent:JSON.stringify({data:{bucket},padding:'x'.repeat(8*1024*1024)})}];assert.deepEqual(await story('one','owner',0,false,'42'),{error:'story metadata incomplete'});

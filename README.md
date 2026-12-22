@@ -161,7 +161,10 @@ before starting the daemon if needed.
 
 Media output is `d<TAB>directory`, followed by numbered filenames as files finish,
 potentially out of order. Join each filename to the directory. Existing files are never
-overwritten; the output filesystem must support hard links. A failed command may leave completed files. Original media can omit
+overwritten; the output filesystem must support hard links. A failed command may leave completed files. Story videos are
+saved in the best quality Facebook has: picture and sound come as separate files and are joined without
+re-encoding. If that fails, the ready-made version is saved and a note on stderr says so. The
+sharpest picture can be VP9 or AV1, which browsers and VLC play but QuickTime may not. Original media can omit
 Facebook overlays or separately played music.
 
 ```sh

@@ -14,6 +14,7 @@ mod ipc;
 mod keys;
 mod media;
 mod messenger;
+mod mux;
 mod ops;
 mod page;
 mod proto;

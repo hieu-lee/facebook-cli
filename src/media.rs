@@ -23,8 +23,17 @@ struct Item {
 }
 
 #[derive(Deserialize)]
+struct StoryItem {
+    #[serde(flatten)]
+    item: Item,
+    /// the best picture and its sound as separate files; `item.url` is a ready-made lesser version
+    #[serde(default)]
+    best: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct StoryItems {
-    items: Vec<Item>,
+    items: Vec<StoryItem>,
 }
 
 #[derive(Deserialize)]
@@ -195,6 +204,31 @@ async fn download(
     Ok(())
 }
 
+async fn download_story(
+    client: &reqwest::Client,
+    story: &StoryItem,
+    dir: &Path,
+    check: impl Fn() -> Res<()> + Sync,
+    out: &Out,
+) -> Res<()> {
+    let mut problem = None;
+    if !story.best.is_empty() {
+        match download_joined(client, story, dir, &check).await {
+            Ok(file) => {
+                out.line(file);
+                return Ok(());
+            }
+            Err(error) => problem = Some(error),
+        }
+    }
+    let file = download_file(client, &story.item, dir, &check).await?;
+    if let Some(problem) = problem {
+        out.err(format!("{file}: not the best quality ({problem})\n"));
+    }
+    out.line(file);
+    Ok(())
+}
+
 async fn finish_downloads(
     pending: impl futures_util::Stream<Item = Res<()>>,
     check: impl Fn() -> Res<()>,
@@ -251,9 +285,61 @@ async fn download_file(
     check: impl Fn() -> Res<()> + Sync,
 ) -> Res<String> {
     check()?;
-    let url = media_url(&item.url)?;
+    let response = request(client, &item.url).await?;
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ext = extension(mime, &item.kind)?;
+    let (file, target) = create(dir, item, ext).await?;
+    let target = write_body(response, target, &check).await?;
+    tokio::task::block_in_place(|| target.finish_new(check))?;
+    Ok(file)
+}
+
+/// The best picture and sound come as separate files, so they are joined before saving.
+async fn download_joined(
+    client: &reqwest::Client,
+    story: &StoryItem,
+    dir: &Path,
+    check: impl Fn() -> Res<()> + Sync,
+) -> Res<String> {
+    check()?;
+    let (file, mut target) = create(dir, &story.item, "mp4").await?;
+    let sources = futures_util::future::try_join_all(story.best.iter().map(|url| async {
+        let response = request(client, url).await?;
+        let mut data = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
+        let mut chunks = response.bytes_stream();
+        while let Some(chunk) = chunks.next().await {
+            check()?;
+            let chunk = chunk.map_err(|_| "media transfer failed")?;
+            if (data.len() + chunk.len()) as u64 > MAX_MEDIA {
+                return Err("media too large".to_string());
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(data)
+    }))
+    .await?;
+    let target = tokio::task::spawn_blocking(move || {
+        let joined = crate::mux::join(&sources)?;
+        target.write(&joined.header)?;
+        for (source, range) in joined.body {
+            target.write(&sources[source][range])?;
+        }
+        target.sync()?;
+        Ok::<_, String>(target)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    tokio::task::block_in_place(|| target.finish_new(check))?;
+    Ok(file)
+}
+
+async fn request(client: &reqwest::Client, url: &str) -> Res<reqwest::Response> {
     let response = client
-        .get(url)
+        .get(media_url(url)?)
         .header(reqwest::header::REFERER, "https://www.facebook.com/")
         .send()
         .await
@@ -264,12 +350,11 @@ async fn download_file(
     if response.content_length().is_some_and(|n| n > MAX_MEDIA) {
         return Err("media too large".into());
     }
-    let mime = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let ext = extension(mime, &item.kind)?;
+    Ok(response)
+}
+
+/// The numbered file name of an item, and its open file.
+async fn create(dir: &Path, item: &Item, ext: &str) -> Res<(String, RecordingFile)> {
     let file = if item.part == 1 {
         format!("{}.{ext}", item.story)
     } else {
@@ -284,9 +369,7 @@ async fn download_file(
     let target = tokio::task::spawn_blocking(move || RecordingFile::create(&path))
         .await
         .map_err(|e| e.to_string())??;
-    let target = write_body(response, target, &check).await?;
-    tokio::task::block_in_place(|| target.finish_new(check))?;
-    Ok(file)
+    Ok((file, target))
 }
 
 async fn write_body(
@@ -532,14 +615,17 @@ pub async fn stories(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<(
             let dir = output_dir(cwd, dest.as_deref(), "stories")?;
             let client = client()?;
             out.line(format!("d\t{}", dir.display()));
-            let pending = stream::iter(list.items.into_iter().map(|item| {
-                let client = client.clone();
-                let dir = dir.clone();
-                let guard = guard.clone();
-                let out = out.clone();
-                async move { download(&client, &item, &dir, &guard, &out).await }
-            }))
-            .buffer_unordered(CONCURRENCY);
+            let pending =
+                stream::iter(list.items.into_iter().map(|item| {
+                    let client = client.clone();
+                    let dir = dir.clone();
+                    let guard = guard.clone();
+                    let out = out.clone();
+                    async move {
+                        download_story(&client, &item, &dir, || check(&guard, &out), &out).await
+                    }
+                }))
+                .buffer_unordered(CONCURRENCY);
             finish_downloads(pending, || check(&guard, out)).await?;
             check(&guard, out)
         },
@@ -932,6 +1018,7 @@ pub async fn photos(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mux::tests::{AUDIO, JOINED, VIDEO};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::rustls::{
         ServerConfig,
@@ -987,7 +1074,7 @@ mod tests {
         let served = Arc::new(body.clone());
         // Something else on the machine may probe a fresh loopback port with plain HTTP (observed
         // under WSL). Each connection is served in its own task, and only a completed TLS client
-        // counts as one of the 7 requests, so a probe can neither take its place nor block the others.
+        // counts as one of the 12 requests, so a probe can neither take its place nor block the others.
         let server = tokio::spawn(async move {
             let serve = |acceptor: tokio_rustls::TlsAcceptor,
                          served: Arc<Vec<u8>>,
@@ -1000,15 +1087,26 @@ mod tests {
                 let slow = request[..n].starts_with(b"GET /slow ");
                 let stall_headers = request[..n].starts_with(b"GET /stall-headers ");
                 let stall_body = request[..n].starts_with(b"GET /stall-body ");
-                assert!(
-                    slow || stall_headers || stall_body || request[..n].starts_with(b"GET /media ")
-                );
+                let (mime, served) = if request[..n].starts_with(b"GET /video ") {
+                    ("video/mp4", Arc::new(VIDEO.to_vec()))
+                } else if request[..n].starts_with(b"GET /audio ") {
+                    ("video/mp4", Arc::new(AUDIO.to_vec()))
+                } else if request[..n].starts_with(b"GET /ready ") {
+                    ("video/mp4", served)
+                } else {
+                    assert!(
+                        slow || stall_headers
+                            || stall_body
+                            || request[..n].starts_with(b"GET /media ")
+                    );
+                    ("image/jpeg", served)
+                };
                 if stall_headers {
                     let _ = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut request))
                         .await;
                     return true;
                 }
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",served.len()).as_bytes()).await.unwrap();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",served.len()).as_bytes()).await.unwrap();
                 if stall_body {
                     socket.write_all(&served[..100]).await.unwrap();
                     let _ = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut request))
@@ -1028,7 +1126,7 @@ mod tests {
             };
             let mut tasks = tokio::task::JoinSet::new();
             let mut handled = 0;
-            while handled < 7 {
+            while handled < 12 {
                 tokio::select! {
                     accepted = listener.accept() => {
                         let (socket, _) = accepted.unwrap();
@@ -1158,7 +1256,43 @@ mod tests {
             assert!(!dir.join(format!("{index}.jpg")).exists());
             notifier.await.unwrap();
         }
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        // a story video: joined from its best parts, or the ready-made file when they do not fit
+        for (index, audio, expected, note) in [
+            (8, "audio", JOINED, ""),
+            (
+                9,
+                "ready",
+                &body[..],
+                "9.mp4: not the best quality (unsupported video structure)\n",
+            ),
+        ] {
+            let story = StoryItem {
+                item: Item {
+                    story: index,
+                    part: 1,
+                    kind: "Video".into(),
+                    url: "https://fixture.fbcdn.net/ready".into(),
+                },
+                best: ["video", audio]
+                    .map(|path| format!("https://fixture.fbcdn.net/{path}"))
+                    .into(),
+            };
+            let (out, mut frames) = Out::channel();
+            download_story(&client, &story, &dir, || Ok(()), &out)
+                .await
+                .unwrap();
+            let saved = std::fs::read(dir.join(format!("{index}.mp4"))).unwrap();
+            assert!(saved == expected, "{index}.mp4 has {} bytes", saved.len());
+            let mut printed = Vec::new();
+            while let Ok(frame) = frames.try_recv() {
+                printed.extend(frame);
+            }
+            let printed = String::from_utf8_lossy(&printed).into_owned();
+            assert!(printed.contains(&format!("{index}.mp4\n")), "{printed}");
+            assert!(printed.contains(note), "{printed}");
+            assert_eq!(printed.contains("quality"), !note.is_empty(), "{printed}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
         server.await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }

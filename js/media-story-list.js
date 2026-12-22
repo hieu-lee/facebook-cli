@@ -1,6 +1,23 @@
 async (storyId,ownerId,limit,startAtTarget=false,bucketId=null) => {
  const seen=new WeakMap();
  const url=m=>m?.__typename==='Video'?m.playable_url:m?.__typename==='Photo'?m.image?.uri:null;
+ const list=x=>Array.isArray(x)?x:[];
+ // playable_url is a 360p file. The delivery data also has a ready-made HD file, and a manifest of
+ // every quality with picture and sound in separate files; the best of each is first choice.
+ const delivery=m=>m?.__typename==='Video'?m.videoDeliveryResponseFragment?.videoDeliveryResponseResult:null;
+ const file=m=>list(delivery(m)?.progressive_urls).find(p=>p?.metadata?.quality==='HD'&&p.progressive_url)?.progressive_url||url(m);
+ const best=m=>{
+  const xml=list(delivery(m)?.dash_manifests).find(x=>x?.manifest_xml)?.manifest_xml,top={};
+  for(const r of String(xml||'').split('<Representation ').slice(1)){
+   const number=k=>Number(new RegExp(' '+k+'="(\\d+)"').exec(r)?.[1]||0);
+   const type=/ mimeType="(video|audio)\/mp4"/.exec(r)?.[1],link=/<BaseURL>([^<]+)/.exec(r)?.[1];
+   if(!type||!link)continue;
+   const x={url:link.replace(/&amp;/g,'&'),size:number('width')*number('height'),rate:number('bandwidth')},y=top[type];
+   if(!y||x.size>y.size||x.size===y.size&&x.rate>y.rate)top[type]=x;
+  }
+  return top.video?[top.video,top.audio].filter(Boolean).map(x=>x.url):[];
+ };
+ const rank=m=>!file(m)?.trim?.()?0:best(m).length?3:file(m)!==url(m)?2:1;
  const sameUrl=(a,b)=>{try{const x=new URL(a),y=new URL(b);return x.protocol===y.protocol&&x.host===y.host&&x.pathname===y.pathname}catch{return a===b}};
  const copy=o=>{const s=o.unified_stories_with_notes;return {unified_stories_with_notes:{edges:s.edges.map(e=>e?.node?{node:{id:e.node.id,attachments:Array.isArray(e.node.attachments)?e.node.attachments.slice():e.node.attachments}}:null)}}};
  return await window.__fb.waitFor(()=>{
@@ -38,7 +55,7 @@ async (storyId,ownerId,limit,startAtTarget=false,bucketId=null) => {
      for(let j=0;j<Math.min(a.length,b.length);j++){
       const x=a[j]?.media,y=b[j]?.media,ux=url(x),uy=url(y);
       if(x&&y&&(x.__typename&&y.__typename&&x.__typename!==y.__typename||x.id&&y.id&&x.id!==y.id||ux&&uy&&(!x.id||!y.id)&&!sameUrl(ux,uy)))mediaConflicts.add(node.id);
-      if((typeof ux!=='string'||!ux.trim())&&typeof uy==='string'&&uy.trim())a[j]=b[j];
+      if(rank(y)>rank(x))a[j]=b[j];
      }
     }
     candidate=selected;
@@ -53,9 +70,9 @@ async (storyId,ownerId,limit,startAtTarget=false,bucketId=null) => {
     const attachments=e?.node?.attachments;
     if(!Array.isArray(attachments))return;
     attachments.forEach((a,j)=>{
-     const m=a?.media,kind=m?.__typename,media=url(m);
+     const m=a?.media,kind=m?.__typename,media=file(m),parts=best(m);
      if(typeof media!=='string'||!media)return;
-     items.push({story:i+1,part:j+1,kind,url:media});
+     items.push({story:i+1,part:j+1,kind,url:media,...(parts.length&&{best:parts})});
     });
    });
    return {items};
