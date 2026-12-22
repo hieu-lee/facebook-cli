@@ -686,18 +686,18 @@ impl Browser {
     /// that answers with an error leaves the page as it was and is ignored,
     /// but one that never answers is an `Err`: the caller must retire the
     /// tab, since its state is unknown.
+    ///
+    /// Focus emulation keeps a page visible, and Chrome does not freeze a
+    /// visible page: it accepts the request and goes on drawing 60 frames a
+    /// second. So the emulated focus goes first, and comes back last.
     pub async fn set_lifecycle(&self, t: &Tab, frozen: bool) -> Res<()> {
         let state = if frozen { "frozen" } else { "active" };
-        tokio::time::timeout(
-            LIFECYCLE_TIMEOUT,
-            self.cdp.call(
-                Some(&t.session),
-                "Page.setWebLifecycleState",
-                json!({"state": state}),
-            ),
-        )
+        tokio::time::timeout(LIFECYCLE_TIMEOUT, async {
+            for (method, params) in lifecycle_calls(frozen) {
+                let _ = self.cdp.call(Some(&t.session), method, params).await;
+            }
+        })
         .await
-        .map(drop)
         .map_err(|_| format!("page did not answer the {state} lifecycle request"))
     }
 
@@ -767,9 +767,30 @@ impl Browser {
     }
 }
 
+fn lifecycle_calls(frozen: bool) -> [(&'static str, Value); 2] {
+    let focus = (
+        "Emulation.setFocusEmulationEnabled",
+        json!({"enabled": !frozen}),
+    );
+    let state = |state: &str| ("Page.setWebLifecycleState", json!({"state": state}));
+    if frozen {
+        [focus, state("frozen")]
+    } else {
+        [state("active"), focus]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_loses_its_emulated_focus_before_it_is_frozen() {
+        let focus = |on: bool| ("Emulation.setFocusEmulationEnabled", json!({"enabled": on}));
+        let state = |state: &str| ("Page.setWebLifecycleState", json!({"state": state}));
+        assert_eq!(lifecycle_calls(true), [focus(false), state("frozen")]);
+        assert_eq!(lifecycle_calls(false), [state("active"), focus(true)]);
+    }
     use std::sync::Mutex as StdMutex;
 
     /// Fake Chrome that numbers its targets T1, T2, ... and never answers
