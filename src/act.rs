@@ -44,25 +44,6 @@ pub(crate) async fn on_page(
     r
 }
 
-pub fn mime_of(name: &str) -> &'static str {
-    match name
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_lowercase()
-        .as_str()
-    {
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "mp4" => "video/mp4",
-        "mov" => "video/quicktime",
-        "webm" => "video/webm",
-        "pdf" => "application/pdf",
-        _ => "image/jpeg",
-    }
-}
-
 pub fn file_arg(path: &str, cwd: &str) -> Res<(String, &'static str, Vec<u8>)> {
     let full = crate::proto::resolve_path(cwd, path);
     let bytes = std::fs::read(&full).map_err(|e| format!("{full}: {e}"))?;
@@ -71,7 +52,7 @@ pub fn file_arg(path: &str, cwd: &str) -> Res<(String, &'static str, Vec<u8>)> {
         .and_then(|n| n.to_str())
         .unwrap_or("file")
         .to_string();
-    let mime = mime_of(&name);
+    let mime = crate::messenger::mime_of(&name);
     Ok((name, mime, bytes))
 }
 
@@ -1143,10 +1124,10 @@ mod tests {
 
     #[test]
     fn video_files_keep_a_video_mime_type() {
-        assert_eq!(mime_of("clip.MP4"), "video/mp4");
-        assert_eq!(mime_of("clip.mov"), "video/quicktime");
-        assert_eq!(mime_of("story.webm"), "video/webm");
-        assert_eq!(mime_of("photo.jpg"), "image/jpeg");
+        assert_eq!(crate::messenger::mime_of("clip.MP4"), "video/mp4");
+        assert_eq!(crate::messenger::mime_of("clip.mov"), "video/quicktime");
+        assert_eq!(crate::messenger::mime_of("story.webm"), "video/webm");
+        assert_eq!(crate::messenger::mime_of("photo.jpg"), "image/jpeg");
     }
 
     #[test]

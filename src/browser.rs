@@ -177,7 +177,14 @@ impl Browser {
         // "Leave site?" / alert dialogs would freeze a tab (e.g. navigating away from a filled composer)
         let (c, mut ev) = (Arc::downgrade(&cdp), cdp.subscribe());
         tokio::spawn(async move {
-            while let Ok(e) = ev.recv().await {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                let e = match ev.recv().await {
+                    Ok(e) => e,
+                    // a burst of events overran the queue: later dialogs still need an answer
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                };
                 if e.method == "Page.javascriptDialogOpening" {
                     // weak: this task must not keep a dead connection alive
                     let Some(c) = c.upgrade() else { break };
@@ -1014,4 +1021,31 @@ mod tests {
         assert_eq!(b.idle_count().await, 0);
         assert!(calls(&log).contains(&"Target.closeTarget:T1".to_string()));
     }
+}
+
+#[tokio::test]
+async fn dialogs_are_answered_after_the_event_queue_overran() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let (client, server) = tokio::io::duplex(1 << 20);
+    let chrome = tokio::spawn(async move {
+        let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+        let event = |method: &str| Message::text(json!({"method": method, "params": {}}).to_string());
+        ws.send(event("Page.javascriptDialogOpening")).await.unwrap();
+        let first = ws.next().await.unwrap().unwrap();
+        let id = serde_json::from_str::<Value>(first.to_text().unwrap()).unwrap()["id"].clone();
+        // The task waits for this answer while more events arrive than its queue holds.
+        for _ in 0..5000 {
+            ws.send(event("Network.dataReceived")).await.unwrap();
+        }
+        ws.send(event("Page.javascriptDialogOpening")).await.unwrap();
+        ws.send(Message::text(json!({"id": id, "result": {}}).to_string())).await.unwrap();
+        let second = ws.next().await.unwrap().unwrap();
+        assert!(second.to_text().unwrap().contains("Page.handleJavaScriptDialog"));
+    });
+    let _browser = Browser::new(Cdp::connect(client, "ws://localhost/").await.unwrap());
+    tokio::time::timeout(Duration::from_secs(20), chrome)
+        .await
+        .expect("the second dialog was never answered")
+        .unwrap();
 }
