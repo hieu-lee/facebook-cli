@@ -177,7 +177,14 @@ impl Browser {
         // "Leave site?" / alert dialogs would freeze a tab (e.g. navigating away from a filled composer)
         let (c, mut ev) = (Arc::downgrade(&cdp), cdp.subscribe());
         tokio::spawn(async move {
-            while let Ok(e) = ev.recv().await {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                let e = match ev.recv().await {
+                    Ok(e) => e,
+                    // a burst of events overran the queue: later dialogs still need an answer
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                };
                 if e.method == "Page.javascriptDialogOpening" {
                     // weak: this task must not keep a dead connection alive
                     let Some(c) = c.upgrade() else { break };

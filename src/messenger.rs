@@ -887,7 +887,7 @@ const MAX_ATTACHMENT: usize = 25 * 1024 * 1024;
 /// Base64 chunk size sent per CDP call (a multiple of 4: every chunk decodes on its own).
 const CHUNK: usize = 3 * 1024 * 1024;
 
-fn mime_of(name: &str) -> &'static str {
+pub(crate) fn mime_of(name: &str) -> &'static str {
     match name
         .rsplit('.')
         .next()
@@ -896,13 +896,17 @@ fn mime_of(name: &str) -> &'static str {
         .as_str()
     {
         "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "heic" => "image/heic",
-        "mp4" => "video/mp4",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "mp4" | "m4v" => "video/mp4",
         "mov" => "video/quicktime",
         "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "m4a" => "audio/mp4",
@@ -1250,6 +1254,15 @@ mod tests {
                 && !has_visible_char("")
         );
         assert_eq!(mime_of("Photo.JPG"), "image/jpeg");
+        for (name, mime) in [
+            ("clip.webm", "video/webm"),
+            ("clip.M4V", "video/mp4"),
+            ("clip.mkv", "video/x-matroska"),
+            ("clip.avi", "video/x-msvideo"),
+            ("photo.heic", "image/heic"),
+        ] {
+            assert_eq!(mime_of(name), mime);
+        }
         assert_eq!(mime_of("data.xyz"), "application/octet-stream");
         assert_eq!(mime_of("noext"), "application/octet-stream");
         assert_eq!(CHUNK % 4, 0);

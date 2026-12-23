@@ -401,6 +401,10 @@ impl FeedBuf {
                     self.wake.notify_waiters(); // the producer may be parked at its read-ahead limit
                 }
                 if have >= n || (!g.running && have > 0) || Instant::now() > deadline {
+                    if have == 0 && n > 0 {
+                        g.want = 0;
+                        return Err("the feed is still loading; try again".into());
+                    }
                     let end = (g.cursor + n).min(g.posts.len());
                     let out = g.posts[g.cursor..end].to_vec();
                     g.cursor = end;
