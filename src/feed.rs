@@ -387,8 +387,8 @@ impl FeedBuf {
         }
     }
 
-    async fn take(&self, n: usize) -> Res<Vec<Post>> {
-        let deadline = Instant::now() + Duration::from_secs(60);
+    async fn take(&self, n: usize, wait: Duration) -> Res<Vec<Post>> {
+        let deadline = Instant::now() + wait;
         loop {
             let notified = self.wake.notified();
             tokio::pin!(notified);
@@ -434,7 +434,7 @@ pub async fn feed(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let b = d.browser(out).await?;
     d.feed.start(&b, a.flag("refresh")).await;
     let urls = a.flag("urls");
-    for p in d.feed.take(a.n.unwrap_or(10)).await? {
+    for p in d.feed.take(a.n.unwrap_or(10), Duration::from_secs(60)).await? {
         out.line(format_post(&d.refs, &p, urls));
     }
     Ok(())
@@ -443,6 +443,17 @@ pub async fn feed(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_feed_that_loaded_nothing_in_time_is_an_error() {
+        let feed = FeedBuf::default();
+        feed.inner.lock().await.running = true;
+        let wait = Duration::from_millis(1);
+        let e = feed.take(2, wait).await.unwrap_err();
+        assert!(e.contains("still loading"), "{e}");
+        feed.inner.lock().await.posts.push(Post::default());
+        assert_eq!(feed.take(2, wait).await.unwrap().len(), 1);
+    }
 
     fn post(author: &str, text: &str, url: &str) -> Post {
         Post {
@@ -615,7 +626,7 @@ mod tests {
         );
         if stuck_state == "active" {
             // let the reader take a post so the parked pump has to thaw
-            assert_eq!(buf.take(1).await.unwrap().len(), 1);
+            assert_eq!(buf.take(1, Duration::from_secs(60)).await.unwrap().len(), 1);
         }
         for _ in 0..60 {
             tokio::time::advance(Duration::from_secs(1)).await;
