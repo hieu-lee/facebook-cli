@@ -708,6 +708,10 @@ try{
   assert.match(await fb('unlock','1234'),/^unlocked/);
   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.unlocked))'),true);
  });
+ await check('unlock says so when the encrypted chats are already open',async()=>{
+  await evaluate('localStorage.pinStyle=JSON.stringify("open");localStorage.restored="true";localStorage.removeItem("unlocked");JSON.stringify(true)');
+  assert.match(await fb('unlock','1234'),/^nothing to unlock/);
+ });
  await check('unlock types a segmented PIN and presses Continue',async()=>{
   await evaluate('localStorage.restored="false";localStorage.pinStyle=JSON.stringify("segmented");localStorage.removeItem("unlocked");JSON.stringify(true)');
   assert.match(await fb('unlock','1234'),/^unlocked/);
