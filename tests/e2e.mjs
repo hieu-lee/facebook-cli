@@ -1109,6 +1109,7 @@ try{
   }finally{client.kill('SIGKILL');await closed;await fb('page','cancel','close')}
  });
  await check('cancelled post never publishes after delayed capture setup',async()=>{
+  const pages=async()=>(await call('Target.getTargets')).targetInfos.filter(t=>t.type==='page').length,before=await pages();
   const original=env,relay=await proxy(env.FB_CDP);env={...env,FB_STATE:path.join(temp,'cancel-post-state'),FB_CDP:relay.url};
   const gate=relay.hold('Network.enable'),disabled=relay.after('Network.disable');let client,closed;
   const bounded=async promise=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('capture setup signal timed out')),10000)})])}finally{clearTimeout(timer)}};
@@ -1116,7 +1117,9 @@ try{
    client=spawn(binary,['post','cancelled fixture post','--to','me'],{env,stdio:'ignore'});closed=new Promise(resolve=>client.once('close',resolve));
    await bounded(gate.held);client.kill('SIGKILL');await closed;await new Promise(resolve=>setTimeout(resolve,100));gate.release();await bounded(disabled);
    assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.posts||"[]").filter(x=>x.text==="cancelled fixture post").length)'),0);
-  }finally{if(client){client.kill('SIGKILL');await closed}gate.release();try{await fb('stop')}finally{await relay.close();env=original}}
+  }finally{if(client){client.kill('SIGKILL');await closed}gate.release();try{await fb('stop');
+   // `stop` answers before the backend has closed its pages; without the relay it no longer can
+   for(let i=0;i<50&&await pages()>before;i++)await new Promise(r=>setTimeout(r,100));assert.equal(await pages(),before,'the stopped backend closed its pages')}finally{await relay.close();env=original}}
  });
  await check('named page fallback, stale refs, isolation and cleanup',async()=>{
   const snap=await fb('page','a','open','https://www.facebook.com/fixture');assert.match(snap,/e[a-z0-9]+\t.*What is on your mind/);const ref=snap.split('\n').find(l=>/^e/.test(l)&&l.includes('What is on your mind')).split('\t')[0];
@@ -1208,6 +1211,33 @@ try{
    assert.ok(feed.includes('Verified'),'badge shortened to Verified');
    assert.ok(!feed.includes('Accounts with a verified badge'),'tooltip sentence gone');
   }finally{await evaluate(saved==='null'?'localStorage.removeItem("posts");JSON.stringify(true)':'localStorage.posts='+saved+';JSON.stringify(true)');}
+ });
+ await check('parked pages wake while a page uses Messenger, then sleep again',async()=>{
+  // Messenger waits for every other Facebook page, so a sleeping one left the inbox empty.
+  await evaluate('JSON.stringify(true)');
+  const asleep=async()=>{let n=0;for(const session of [...targetSessions.values()]){
+   const timer=call('Runtime.evaluate',{expression:'new Promise(r=>setTimeout(r,20,location.hostname))',awaitPromise:true,returnByValue:true},session).then(()=>false,()=>false);
+   if(await Promise.race([timer,new Promise(r=>setTimeout(r,1500,true))]))n++}return n};
+  assert.ok(await asleep()>0,'a parked page sleeps');
+  await fb('page','inbox','open','https://www.facebook.com/messages/t/');
+  try{assert.equal(await asleep(),0,'every page is awake while Messenger is open')}finally{await fb('page','inbox','close')}
+  assert.ok(await asleep()>0,'parked pages sleep again');
+ });
+ await check('a sleeping page this backend does not know wakes for Messenger and stays open',async()=>{
+  // left by an earlier backend in the user's own browser, where it is never closed
+  const {targetId}=await call('Target.createTarget',{url:'about:blank'});
+  try{
+   let session;for(let i=0;i<50&&!(session=targetSessions.get(targetId));i++)await new Promise(r=>setTimeout(r,100));
+   // only now are its requests answered by the fixture, not by the real site
+   await call('Page.navigate',{url:'https://www.facebook.com/fixture'},session);
+   const awake=()=>Promise.race([call('Runtime.evaluate',{expression:'new Promise(r=>setTimeout(r,20,location.hostname))',awaitPromise:true,returnByValue:true},session).then(r=>r.result.value,()=>null),new Promise(r=>setTimeout(r,1500,null))]);
+   for(let i=0;i<50&&await awake()!=='www.facebook.com';i++)await new Promise(r=>setTimeout(r,100));
+   await call('Emulation.setFocusEmulationEnabled',{enabled:false},session);await call('Page.setWebLifecycleState',{state:'frozen'},session);
+   assert.equal(await awake(),null,'the page sleeps');
+   await fb('page','inbox','open','https://www.facebook.com/messages/t/');
+   try{assert.equal(await awake(),'www.facebook.com','it is awake while Messenger is open')}finally{await fb('page','inbox','close')}
+   assert.ok((await call('Target.getTargets')).targetInfos.some(t=>t.targetId===targetId),'it was not closed');
+  }finally{await call('Target.closeTarget',{targetId})}
  });
  await check('timeout drops uncertain page and close frees its name',async()=>{
   const original=env;env={...env,FB_STATE:path.join(temp,'timeout-state'),FB_TIMEOUT:'3'};
