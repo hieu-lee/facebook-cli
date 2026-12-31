@@ -1165,6 +1165,9 @@ try{
   assert.match(await fb('search','chair','--type','marketplace','--match','Paris'),/^Chaise\thttps:\/\/www\.facebook\.com\/marketplace\/item\/557\t40 € · Paris\tlisting$/);
   const cards=(await fb('search','Cards','--type','posts')).split('\n').map(r=>r.split('\t'));
   assert.deepEqual(cards.map(r=>[r[0],r[2],r[3]]),[['Fixture User','Existing profile post','post'],['Fixture User','Second found post','post']],'feed cards are listed, adverts are not');
+  const mixed=async n=>(await fb('search','Cards','--type','top','-n',n)).split('\n').map(r=>r.split('\t')[0]);
+  assert.deepEqual(await mixed('9'),['Fixture Group','Second Group','Fixture User','Fixture User'],'rows keep the order of the page');
+  assert.deepEqual(await mixed('2'),['Fixture Group','Second Group'],'a limit keeps the first rows');
   assert.match(await fb('search','Cards','--type','posts','--match','second'),/^Fixture User\tu[a-z0-9]+\tSecond found post\tpost$/);
   assert.match(await fb('search','Permalink','--type','top'),/^Permalink Author\tu[a-z0-9]+\t.*\tpost$/);
  });

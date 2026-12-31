@@ -122,9 +122,11 @@
     if(url)hover=null;
     else if(!hover){const tn=ti<0?null:timeNode(u,ch[ti]);if(tn){tn.parentElement.scrollIntoView({block:'center'});const rg=document.createRange();rg.selectNodeContents(tn);const r=rg.getBoundingClientRect();if(r.width>0)hover=[r.x+r.width/2,r.y+r.height/2];}}
     const alt=[...u.querySelectorAll('a[href]')].map(a=>a.getAttribute('href')).find(h=>POST.test(h)&&!/comment_id/.test(h));
-    out.push({pos,url,alt:alt?canon(alt):'',author:head.join(' / '),time:dt&&dt.text?dt.text:(ti<0?'':ch[ti]),text:story?clean(story.text):postText(msg)||attached(u),
+    const post={pos,url,alt:alt?canon(alt):'',author:head.join(' / '),time:dt&&dt.text?dt.text:(ti<0?'':ch[ti]),text:story?clean(story.text):postText(msg)||attached(u),
       r:count(story?.r,g(u,'like_button')),c:count(story?.c,g(u,'comment_button')),s:count(story?.s,g(u,'share_button')),
-      ad:ch.slice(0,12).some(c=>SPON.test(c)),hover});
+      ad:ch.slice(0,12).some(c=>SPON.test(c)),hover};
+    /* for page scripts: not enumerable, so it stays out of the answer to the daemon */
+    Object.defineProperty(post,'card',{value:u});out.push(post);
     if(url||!hover)continue;
     current={pos,u,render:render(u),name,msg};
     break;

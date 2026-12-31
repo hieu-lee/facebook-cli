@@ -122,13 +122,16 @@ if(location.pathname==='/search/people/'){
  main.append(button('Friends',()=>{const s=document.querySelector('[data-stranger]');if(s)s.remove()}));
  main.append(feed);
  }else main.innerHTML='<div role="feed"><div role="article"><a hidden href="/photo.php?fbid=99">Hidden</a><a href="/bob">Bob</a><h3><a href="/media-user" style="display:contents"><span>Alice One</span></a></h3><a href="/photo.php?fbid=100">Photo</a><span>Paris</span><span>Đại học NEOMA</span><span role="button">Science Academy</span></div><div role="article"><a href="/media-user">Alice One</a><span>Paris</span><span>Đại học NEOMA</span></div><div role="article"><a href="/alice-two">Alice Two</a><span>Paris</span><span>Đại học NEOMA</span></div><div role="article"><a href="/alice-three">Alice Three</a><span>Lyon</span><span>Đại học NEOMA</span><span style="display:none">Secret University</span><span aria-hidden="true" style="display:none">Hidden College</span><span aria-hidden="true">Visible College</span><span style="opacity:0"><span style="display:contents">Ghost College</span></span></div><div role="article"><a href="/mira" aria-label="Profile picture of Mira"><img width="10" height="10"></a><a href="/mira" aria-hidden="true">Mira</a><span>Paris</span></div></div>';
-}else if(location.pathname==='/search/posts/'&&new URL(location.href).searchParams.get('q')==='Cards'){
+}else if(['/search/posts/','/search/top/'].includes(location.pathname)&&new URL(location.href).searchParams.get('q')==='Cards'){
  // Facebook shows found posts as feed cards, and adverts between them as articles
  const feed=document.createElement('div');feed.role='feed';
  feed.innerHTML='<div role="article"><b data-ad-rendering-role="profile_name"><a href="/advertiser">Advertiser</a></b><p data-ad-rendering-role="story_message">Buy this</p><a href="?__cft__[0]=x">1h</a><a href="https://example.test/shop">Shop</a></div>';
  feed.append(postNode({id:'100',text:'Existing profile post',aud:'me'}),postNode({id:'101',text:'Second found post',aud:'me'}));main.append(feed);
  // keyboard focus reveals the link as well as the mouse does
  for(const time of feed.querySelectorAll('.time'))time.onfocus=time.onmouseover;
+ // a link that stays on the results page is no post
+ const unrevealed=postNode({id:'102',text:'Unrevealed post',aud:'me'}),link=unrevealed.querySelector('.time');link.href='/search/posts/?q=Cards';link.onmouseover=null;feed.append(unrevealed);
+ if(location.pathname==='/search/top/')feed.insertAdjacentHTML('afterbegin','<div role="article"><a href="/groups/111"><span>Fixture Group</span></a><div>Public group</div></div><div role="article"><a href="/groups/222"><span>Second Group</span></a><div>Public group</div></div>');
 }else if(location.pathname==='/search/posts/'){
  main.innerHTML='<div role="feed"><div role="article"><a href="/photoshop">Alice</a><a aria-hidden="true" href="/fixture/posts/100">Post</a></div></div>';
 }else if(['/media-user','/media-no-story'].includes(location.pathname)){

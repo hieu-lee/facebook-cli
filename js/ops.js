@@ -89,20 +89,21 @@
   const person=x=>{const u=new URL(x.href);return (u.hostname==='facebook.com'||u.hostname.endsWith('.facebook.com'))&&/^\/(?:profile\.php|people\/[^/]+\/\d+|[a-z0-9.%_-]+)\/?$/i.test(u.pathname)&&!content(x)&&u.pathname!=='/search'};
   const nameText=(link,parts)=>{const rendered=clean(link.innerText||'');return rendered&&normalize(rendered).replace(/\s+/g,'')===normalize(parts.join('')).replace(/\s+/g,'')?rendered:clean(parts.join(' '))};
   const compareNodes=(a,b)=>{const p=a.compareDocumentPosition(b);return p&Node.DOCUMENT_POSITION_DISCONNECTED?0:p&Node.DOCUMENT_POSITION_FOLLOWING?-1:p&Node.DOCUMENT_POSITION_PRECEDING?1:0};
-  const order=(a,b)=>a.node&&b.node?compareNodes(a.node,b.node):0;
+  const order=(a,b)=>compareNodes(a.node,b.node);
   /* an advert between the results: an article with a post's parts, but no link to a Facebook post */
   const advert=(a,links)=>a.querySelector('[data-ad-rendering-role=story_message],[data-ad-rendering-role=profile_name]')&&!links.some(content);
   const targetOf=(kind,url)=>['photo','video','event','place','listing'].includes(kind)?'https://www.facebook.com'+url:{r:'u',v:url};
   try{
    const rows=await gather(n,async(seen,final=false)=>{
     const posts=[];if(cardsIn(feed).length)for(const p of await window.__fbFeed.step()){
-     progress++;const url=p.url||p.alt;if(p.ad||!url||seen.has(url)||posts.some(r=>r.k===url))continue;
+     /* a link not revealed yet names the results page itself */
+     progress++;const url=[p.url,p.alt].find(h=>h&&!h.startsWith('/search/'));if(p.ad||!url||seen.has(url)||posts.some(r=>r.k===url))continue;
      const text=normalize(p.author+' '+p.text);if(!clues.every(c=>text.includes(c)))continue;
-     const kind=F.kindOf(url)||'post';posts.push({k:url,v:[p.author,targetOf(kind,url),trunc(clean(p.text),160),kind]});
+     const kind=F.kindOf(url)||'post';posts.push({k:url,node:p.card,v:[p.author,targetOf(kind,url),trunc(clean(p.text),160),kind]});
     }
     if(progress===lastProgress)idle++;else{lastProgress=progress;idle=0}
     if(idle>=12&&dirty.size){for(const node of dirty)scan(node);dirty.clear()}
-    const found=posts,added=new Set(posts.map(r=>r.k));for(const a of final?[...pending].sort(compareNodes):pending){
+    const found=[],added=new Set(posts.map(r=>r.k));for(const a of final?[...pending].sort(compareNodes):pending){
     pending.delete(a);if(!a.isConnected||!feed.contains(a))continue;
     const rawLinks=[...a.querySelectorAll('a[href]')];if(type!=='people'&&advert(a,rawLinks))continue;let signature='';for(const link of rawLinks){const url=stripQ(link.href);if(signature.length+url.length+1>8192){signature='';break}signature+=url+'\n'}
     if(signature&&signature.length<=8192&&signatureBytes+signature.length<=4*1024*1024&&!signatures.has(signature)){signatures.add(signature);signatureBytes+=signature.length;progress++}
@@ -132,7 +133,7 @@
     if(seen.has(url)){if(order(row,seen.get(url))<0)seen.set(url,row);continue}
     added.add(url);found.push(row);
     if((final?found.length:seen.size+found.length)>=n)break;
-   }return found;},{progress:()=>progress,loaded:()=>cards,finalize:()=>{for(const node of dirty)scan(node);dirty.clear();return pending.size>0},order,
+   }return [...posts,...found];},{progress:()=>progress,loaded:()=>cards,finalize:()=>{for(const node of dirty)scan(node);dirty.clear();return pending.size>0},order,
     /* the store keeps the unfiltered results next to those of a filter chip */
     list:filtered?null:/SearchCometResults_combined_results_connection/,patience:clues.length?10000:Infinity});
    return {rows:rows.map(r=>r.v),...(!rows.length&&clues.length?{note:'no matching results'}:rows.gaveUp?{note:'stopped after 10s without another match'}:{})};
