@@ -1,6 +1,6 @@
 (()=>{
  const F=window.__fb;
- const {sleep,clean,vtext,waitFor,canon,groupPath,profilePath,addGroup,TIME,SPON,trunc,scrollerOf,num,storeList,busy}=F;
+ const {sleep,clean,vtext,waitFor,canon,groupPath,profilePath,addGroup,TIME,SPON,trunc,scrollerOf,num,storeList,busy,postCards}=F;
  const main=()=>document.querySelector('[role=main]');
  const tab=s=>String(s==null?'':s).replace(/[\t\r\n]+/g,' ');
  const abs=h=>{try{const u=new URL(h,location.href);return u.pathname+u.search}catch(e){return h}};
@@ -16,7 +16,7 @@
  const gather=async(n,collect,{ms=25000,sc,progress,loaded,finalize,order,list,long=false,patience=Infinity,settle=3000}={})=>{
   const t0=Date.now(),store=list?storeList(list):()=>null;let last='',moved=t0,ended=null,state=null,rows=0,found=t0,gaveUp=false;const map=new Map();
   for(;;){
-   for(const r of collect(map))if(!map.has(r.k))map.set(r.k,r);
+   for(const r of await collect(map))if(!map.has(r.k))map.set(r.k,r);
    state=store()||state;if(state)ended=!state.more;
    const current=[progress?progress():map.size,state?.n,state?.more].join(),now=Date.now();
    if(map.size>=n)break;
@@ -32,7 +32,7 @@
    if(el)el.scrollTop+=el.clientHeight*0.8;else window.scrollBy(0,innerHeight*0.8);
    await sleep(150);
   }
-  if(finalize?.())for(const r of collect(map,true))if(!map.has(r.k))map.set(r.k,r);
+  if(finalize?.())for(const r of await collect(map,true))if(!map.has(r.k))map.set(r.k,r);
   const all=[...map.values()];if(order)all.sort(order);
   return Object.assign(all.slice(0,n),{ended,gaveUp,whole:!!ended&&all.length>=state.n});
  };
@@ -45,6 +45,7 @@
  F.kindOf=h=>{
   let u;try{u=new URL(h,'https://www.facebook.com')}catch(e){return null}
   const segs=u.pathname.split('/').filter(Boolean),has=x=>segs.includes(x);
+  if(segs[0]==='search')return null; // a link not revealed yet (?__cft__) names the results page itself
   if(has('posts')||has('permalink')||segs[0]==='permalink.php'||segs.some(x=>/^pfbid/.test(x)))return 'post';
   if(segs[0]==='groups'&&segs.length===2)return 'group';
   if(segs[0]==='marketplace'&&segs[1]==='item')return 'listing';
@@ -55,9 +56,11 @@
  };
  F.search=async(n,clues=[],type='people',filtered=false)=>{
   clues=clues.map(c=>normalize(c.trim()));
+  /* Facebook shows posts and videos as feed cards, which are no articles: the feed's own reader takes them */
+  const cardsIn=f=>['top','posts','videos'].includes(type)?postCards().filter(c=>f.contains(c)&&!c.closest('[role=article]')):[];
   const exposed=e=>{for(;e;e=e.parentElement){const s=getComputedStyle(e);if(e.hidden||s.display==='none'||s.visibility!=='visible'||Number(s.opacity)===0)return false}return true};
   const state=await waitFor(()=>{
-   const f=document.querySelector('[role=main] [role=feed]');if(f?.querySelector('[role=article]')&&exposed(f))return {feed:f};
+   const f=document.querySelector('[role=main] [role=feed]');if(f&&(f.querySelector('[role=article]')||cardsIn(f).length)&&exposed(f))return {feed:f};
    const m=main();if(m&&exposed(m)&&!m.querySelector('[role=article]')&&/không tìm thấy|no results|aucun résultat/i.test(m.innerText))return {empty:true};
    return null;
   },12000);
@@ -86,14 +89,22 @@
   const person=x=>{const u=new URL(x.href);return (u.hostname==='facebook.com'||u.hostname.endsWith('.facebook.com'))&&/^\/(?:profile\.php|people\/[^/]+\/\d+|[a-z0-9.%_-]+)\/?$/i.test(u.pathname)&&!content(x)&&u.pathname!=='/search'};
   const nameText=(link,parts)=>{const rendered=clean(link.innerText||'');return rendered&&normalize(rendered).replace(/\s+/g,'')===normalize(parts.join('')).replace(/\s+/g,'')?rendered:clean(parts.join(' '))};
   const compareNodes=(a,b)=>{const p=a.compareDocumentPosition(b);return p&Node.DOCUMENT_POSITION_DISCONNECTED?0:p&Node.DOCUMENT_POSITION_FOLLOWING?-1:p&Node.DOCUMENT_POSITION_PRECEDING?1:0};
-  const order=(a,b)=>compareNodes(a.node,b.node);
+  const order=(a,b)=>a.node&&b.node?compareNodes(a.node,b.node):0;
+  /* an advert between the results: an article with a post's parts, but no link to a Facebook post */
+  const advert=(a,links)=>a.querySelector('[data-ad-rendering-role=story_message],[data-ad-rendering-role=profile_name]')&&!links.some(content);
+  const targetOf=(kind,url)=>['photo','video','event','place','listing'].includes(kind)?'https://www.facebook.com'+url:{r:'u',v:url};
   try{
-   const rows=await gather(n,(seen,final=false)=>{
+   const rows=await gather(n,async(seen,final=false)=>{
+    const posts=[];if(cardsIn(feed).length)for(const p of await window.__fbFeed.step()){
+     progress++;const url=p.url||p.alt;if(p.ad||!url||seen.has(url)||posts.some(r=>r.k===url))continue;
+     const text=normalize(p.author+' '+p.text);if(!clues.every(c=>text.includes(c)))continue;
+     const kind=F.kindOf(url)||'post';posts.push({k:url,v:[p.author,targetOf(kind,url),trunc(clean(p.text),160),kind]});
+    }
     if(progress===lastProgress)idle++;else{lastProgress=progress;idle=0}
     if(idle>=12&&dirty.size){for(const node of dirty)scan(node);dirty.clear()}
-    const found=[],added=new Set();for(const a of final?[...pending].sort(compareNodes):pending){
+    const found=posts,added=new Set(posts.map(r=>r.k));for(const a of final?[...pending].sort(compareNodes):pending){
     pending.delete(a);if(!a.isConnected||!feed.contains(a))continue;
-    const rawLinks=[...a.querySelectorAll('a[href]')];let signature='';for(const link of rawLinks){const url=stripQ(link.href);if(signature.length+url.length+1>8192){signature='';break}signature+=url+'\n'}
+    const rawLinks=[...a.querySelectorAll('a[href]')];if(type!=='people'&&advert(a,rawLinks))continue;let signature='';for(const link of rawLinks){const url=stripQ(link.href);if(signature.length+url.length+1>8192){signature='';break}signature+=url+'\n'}
     if(signature&&signature.length<=8192&&signatureBytes+signature.length<=4*1024*1024&&!signatures.has(signature)){signatures.add(signature);signatureBytes+=signature.length;progress++}
     const all=vtext(a,true,true),label=all[0]||'';
     const visibleLinks=rawLinks.filter(x=>!x.closest('[hidden]')&&(shown(x)||getComputedStyle(x).display==='contents'&&(vtext(x,true,true).length||[...x.querySelectorAll('img,svg')].some(shown))));
@@ -116,7 +127,7 @@
     const btn=new Set([...a.querySelectorAll('[role=button]')].map(b=>clean(b.innerText)));
     const info=all.filter(c=>c!==name&&!nameParts.includes(c)&&!btn.has(c)&&c!=='·');
     const kind=F.kindOf(url)||({people:'profile',pages:'page',groups:'group',events:'event',photos:'photo',videos:'video',posts:'post',places:'place'})[type]||'profile';
-    const target=['photo','video','event','place','listing'].includes(kind)?'https://www.facebook.com'+url:{r:'u',v:url};
+    const target=targetOf(kind,url);
     const row={k:url,node:a,v:[name,target,trunc(info.join(' · '),160),kind]};
     if(seen.has(url)){if(order(row,seen.get(url))<0)seen.set(url,row);continue}
     added.add(url);found.push(row);

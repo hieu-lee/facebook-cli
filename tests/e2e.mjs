@@ -1163,6 +1163,9 @@ try{
   assert.match(await fb('search','chair','--type','marketplace','--match','lyon'),/^Chaise basse\thttps:\/\/www\.facebook\.com\/marketplace\/item\/560\tGratuit · Lyon\tlisting$/);
   assert.match(await fb('search','chair','--type','marketplace','--match','ghe go'),/^Ghế gỗ\thttps:\/\/www\.facebook\.com\/marketplace\/item\/559\t40\.000 ₫ · Hà Nội\tlisting$/);
   assert.match(await fb('search','chair','--type','marketplace','--match','Paris'),/^Chaise\thttps:\/\/www\.facebook\.com\/marketplace\/item\/557\t40 € · Paris\tlisting$/);
+  const cards=(await fb('search','Cards','--type','posts')).split('\n').map(r=>r.split('\t'));
+  assert.deepEqual(cards.map(r=>[r[0],r[2],r[3]]),[['Fixture User','Existing profile post','post'],['Fixture User','Second found post','post']],'feed cards are listed, adverts are not');
+  assert.match(await fb('search','Cards','--type','posts','--match','second'),/^Fixture User\tu[a-z0-9]+\tSecond found post\tpost$/);
   assert.match(await fb('search','Permalink','--type','top'),/^Permalink Author\tu[a-z0-9]+\t.*\tpost$/);
  });
  await check('group members list every profile link form',async()=>{
