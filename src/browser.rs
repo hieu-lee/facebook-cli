@@ -130,7 +130,7 @@ pub struct Browser {
 /// Messenger's worker is shared by every Facebook page of the browser. While another page that
 /// takes part in it is frozen it can wait for that page forever, and the inbox stays an empty
 /// shell: "no chat list" until a restart (live 2026-12-30). So parked pages sleep only while no
-/// page uses Messenger.
+/// page uses Messenger, and pages that something else put to sleep are woken for it too.
 #[derive(Default)]
 struct Parked {
     /// sessions of the pages that should sleep
@@ -164,10 +164,7 @@ impl Browser {
         {
             // a previous connection (daemon crash, dead relay) may have left tabs behind: they are all ours
             for t in r["targetInfos"].as_array().into_iter().flatten() {
-                let url = t["url"].as_str().unwrap_or("");
-                if t["type"] == "page"
-                    && (url.contains("facebook.com") || url.contains("messenger.com"))
-                {
+                if is_facebook_page(t) {
                     let id = t["targetId"].as_str().unwrap_or("");
                     let _ = cdp
                         .call(None, "Target.closeTarget", json!({"targetId": id}))
@@ -550,13 +547,15 @@ impl Browser {
     }
 
     pub async fn close(&self, mut t: Tab) {
-        // still armed: a close cancelled while it waits here is finished by the guard
+        // cancelled in here, `Drop` does what is left
+        t.armed = true;
         self.parked.lock().await.sessions.remove(&t.session);
         self.use_messenger(&t, false).await;
-        t.armed = false;
         let permit = t.permit.take();
         self.owned.lock().await.remove(&t.target);
         if let Some(mut context) = t.context.take() {
+            // from here the context's own guard is the one that cleans up
+            t.armed = false;
             let _ = tokio::time::timeout(
                 Duration::from_secs(4),
                 context.cdp.call(
@@ -575,6 +574,7 @@ impl Browser {
                 .cdp
                 .call(None, "Target.closeTarget", json!({"targetId":t.target}))
                 .await;
+            t.armed = false;
         }
     }
 
@@ -744,7 +744,7 @@ impl Browser {
         .map_err(|_| format!("page did not answer the {state} lifecycle request"))
     }
 
-    /// Note whether `t` uses Messenger: the first page that does wakes the parked pages, and
+    /// Note whether `t` uses Messenger: a page that starts to wakes the parked pages, and
     /// they go back to sleep after the last one.
     async fn use_messenger(&self, t: &Tab, on: bool) {
         use std::sync::atomic::Ordering::SeqCst;
@@ -764,11 +764,57 @@ impl Browser {
         } else {
             parked.messenger.saturating_sub(1)
         };
-        if parked.messenger == usize::from(on) {
+        // every new Messenger page wakes them again: the one before may have been cancelled halfway
+        if on || parked.messenger == 0 {
+            if on {
+                self.wake_strangers().await;
+            }
             for session in &parked.sessions {
                 // one that does not answer is retired when it is next used
                 let _ = self.lifecycle(session, !on).await;
             }
+        }
+    }
+
+    /// Wake the Facebook pages that are not this backend's: one left by an earlier backend, or a
+    /// tab Chrome put to sleep. In the user's own browser they cannot be told apart, so none is
+    /// closed.
+    async fn wake_strangers(&self) {
+        let targets = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.cdp.call(None, "Target.getTargets", json!({})),
+        )
+        .await;
+        let Ok(Ok(r)) = targets else { return };
+        let owned = self.owned.lock().await.clone();
+        for t in r["targetInfos"].as_array().into_iter().flatten() {
+            let id = t["targetId"].as_str().unwrap_or("");
+            if !is_facebook_page(t) || owned.contains_key(id) {
+                continue;
+            }
+            let attach = json!({"targetId": id, "flatten": true});
+            let attached = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.cdp.call(None, "Target.attachToTarget", attach),
+            )
+            .await;
+            let Ok(Ok(a)) = attached else { continue };
+            let session = a["sessionId"].as_str().unwrap_or("");
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.cdp.call(
+                    Some(session),
+                    "Page.setWebLifecycleState",
+                    json!({"state": "active"}),
+                ),
+            )
+            .await;
+            let detach = json!({"sessionId": session});
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.cdp.call(None, "Target.detachFromTarget", detach),
+            )
+            .await;
         }
     }
 
@@ -847,11 +893,70 @@ impl Browser {
     }
 }
 
+/// A `Target.getTargets` entry that is a tab showing Facebook or Messenger.
+fn is_facebook_page(t: &Value) -> bool {
+    let url = t["url"].as_str().unwrap_or("");
+    t["type"] == "page" && (url.contains("facebook.com") || url.contains("messenger.com"))
+}
+
 /// Any of Messenger's pages: the inbox or one conversation.
 fn is_messenger(url: &str) -> bool {
     url.split("facebook.com/")
         .nth(1)
         .is_some_and(|path| path.split(['/', '?', '#']).next() == Some("messages"))
+}
+
+#[tokio::test]
+async fn a_cancelled_command_leaves_the_messenger_count_right() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // a Chrome that answers every command with nothing
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let v: Value = serde_json::from_str(text.as_str()).unwrap();
+            let reply = json!({"id": v["id"], "result": {}}).to_string();
+            let _ = ws.send(Message::text(reply)).await;
+        }
+    });
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let cdp = Cdp::connect(tcp, &format!("ws://{addr}/")).await.unwrap();
+    let b = Browser::new(cdp);
+    let tab = |name: &str| Tab {
+        target: name.into(),
+        session: name.into(),
+        home: Arc::downgrade(&b),
+        armed: true,
+        gen_at: 0,
+        kind: String::new(),
+        messenger: Default::default(),
+        parked: tokio::time::Instant::now(),
+        permit: None,
+        context: None,
+    };
+    let short = Duration::from_millis(50);
+    let (first, second) = (tab("first"), tab("second"));
+    b.use_messenger(&first, true).await;
+
+    let busy = b.parked.lock().await;
+    let cancelled = tokio::time::timeout(short, b.use_messenger(&second, true)).await;
+    assert!(cancelled.is_err());
+    drop(busy);
+    drop(second);
+    tokio::time::sleep(short * 4).await;
+    // a use never counted is not subtracted
+    assert_eq!(b.parked.lock().await.messenger, 1);
+
+    let busy = b.parked.lock().await;
+    let cancelled = tokio::time::timeout(short, b.close(first)).await;
+    assert!(cancelled.is_err());
+    drop(busy);
+    tokio::time::sleep(short * 4).await;
+    // a cancelled close still ends the use
+    assert_eq!(b.parked.lock().await.messenger, 0);
 }
 
 #[test]

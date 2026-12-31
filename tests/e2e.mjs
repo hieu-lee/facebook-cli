@@ -1136,6 +1136,22 @@ try{
   try{assert.equal(await asleep(),0,'every page is awake while Messenger is open')}finally{await fb('page','inbox','close')}
   assert.ok(await asleep()>0,'parked pages sleep again');
  });
+ await check('a sleeping page this backend does not know wakes for Messenger and stays open',async()=>{
+  // left by an earlier backend in the user's own browser, where it is never closed
+  const {targetId}=await call('Target.createTarget',{url:'about:blank'});
+  try{
+   let session;for(let i=0;i<50&&!(session=targetSessions.get(targetId));i++)await new Promise(r=>setTimeout(r,100));
+   // only now are its requests answered by the fixture, not by the real site
+   await call('Page.navigate',{url:'https://www.facebook.com/fixture'},session);
+   const awake=()=>Promise.race([call('Runtime.evaluate',{expression:'new Promise(r=>setTimeout(r,20,location.hostname))',awaitPromise:true,returnByValue:true},session).then(r=>r.result.value,()=>null),new Promise(r=>setTimeout(r,1500,null))]);
+   for(let i=0;i<50&&await awake()!=='www.facebook.com';i++)await new Promise(r=>setTimeout(r,100));
+   await call('Emulation.setFocusEmulationEnabled',{enabled:false},session);await call('Page.setWebLifecycleState',{state:'frozen'},session);
+   assert.equal(await awake(),null,'the page sleeps');
+   await fb('page','inbox','open','https://www.facebook.com/messages/t/');
+   try{assert.equal(await awake(),'www.facebook.com','it is awake while Messenger is open')}finally{await fb('page','inbox','close')}
+   assert.ok((await call('Target.getTargets')).targetInfos.some(t=>t.targetId===targetId),'it was not closed');
+  }finally{await call('Target.closeTarget',{targetId})}
+ });
  await check('timeout drops uncertain page and close frees its name',async()=>{
   const original=env;env={...env,FB_STATE:path.join(temp,'timeout-state'),FB_TIMEOUT:'3'};
   try{await fb('page','slow','open','https://www.facebook.com/fixture');await assert.rejects(()=>fb('page','slow','eval','new Promise(()=>{})'));await assert.rejects(()=>fb('page','slow','snapshot'));assert.equal(await fb('page','slow','close'),'closed')}finally{await fb('stop').catch(()=>{});env=original}
