@@ -12,6 +12,38 @@ const src = fs.readFileSync(path.join(__dirname, '../js/lib.js'), 'utf8');
 new Function(src).call(global.window);
 const F = global.window.__fb;
 
+// Facebook can replace the composer node while mounting the audience picker.
+// Only the picker's explicit Done action may be pressed, never the Post button.
+(async () => {
+  const vm = require('vm');
+  async function choose(hasDone, hidden = false, nested = false) {
+    let opened = false, finished = false, selected = false, posted = false, donePressed = false;
+    const audience = { get innerText() { return finished ? 'Public' : 'Friends'; },
+      getAttribute: () => 'Edit privacy. Sharing with friends.', click: () => { opened = true; } };
+    const post = { innerText: 'Post', getAttribute: () => 'Post', click: () => { posted = true; } };
+    const done = { innerText: 'Done', getAttribute: () => 'Done', click: () => { assert(selected); donePressed = true; finished = true; } };
+    const option = { innerText: 'Public\nAnyone on or off Facebook', visible: true, closest: () => hidden ? {} : null,
+      getAttribute: () => null, contains: () => false, click: () => { selected = true; } };
+    const old = { querySelectorAll: s => s === '[role=button]' ? [audience, post] : [] };
+    const wrapper = { innerText: option.innerText, contains: e => e === option };
+    const picker = { querySelectorAll: s => s.includes('[role=button]') ? hasDone ? [done, post] : [post] : nested ? [wrapper, option] : [option] };
+    const G = { clean: s => String(s || '').trim(), vtext: () => [], visible: e => e.visible !== false,
+      enabled: () => true, sleep: async () => {}, waitFor: async f => f() };
+    const ctx = vm.createContext({ window: { __fb: G }, document: { querySelectorAll: () => opened && !finished ? [picker] : [old] } });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/act.js'), 'utf8'), ctx);
+    G.composeDialog = () => old;
+    const result = await G.composeAudience('public');
+    assert.strictEqual(posted, false, 'audience selection must never publish');
+    assert.strictEqual(donePressed, hasDone && !hidden);
+    return result;
+  }
+  assert.strictEqual(await choose(true), true, 'find Public in the replacement picker');
+  assert.strictEqual(await choose(true, false, true), true, 'one nested radio and label is one audience option');
+  assert.notStrictEqual(await choose(false), true, 'missing Done must fail safely');
+  assert.notStrictEqual(await choose(true, true), true, 'ignore a hidden audience option');
+  console.log('js audience replacement dialog ok');
+})().catch(e => { console.error(e); process.exit(1); });
+
 // Composer timeouts use an immediate waitFor so every failure state is checked without a minute's delay.
 (async () => {
   const vm = require('vm');
@@ -56,6 +88,18 @@ const F = global.window.__fb;
   assert.match(await G.composePrepare(), /text is empty.*no attachments/);
   attached = true;
   assert.match(await G.composePrepare(), /Post button not found/);
+  buttons = [button('div', 'Share note')];
+  assert.match(await G.composePrepare(), /Post button not found.*Share note.*nothing was posted/, 'the error names what is on screen');
+  // a control wrapping an editor names no draft text in the diagnostics
+  const wrapper = Object.assign(button('div', 'Public action PRIVATE_NESTED_DRAFT'), {
+    getAttribute(name) { return name === 'role' ? 'button' : null; },
+    querySelector: sel => (sel.includes('contenteditable') ? {} : null),
+  });
+  buttons = [button('div', 'Share note'), wrapper];
+  const nested = await G.composePrepare();
+  assert.match(nested, /Share note/);
+  assert(!nested.includes('PRIVATE_NESTED_DRAFT'), 'diagnostics must not expose a nested draft: ' + nested);
+  buttons = [];
   buttons = [button()]; buttons[0].disabled = true;
   assert.match(await G.composePrepare(), /Post button.*disabled/);
   progress = true;
@@ -84,6 +128,28 @@ const F = global.window.__fb;
   buttons[0].onEvent = event => { if (event === 'click') present = false; };
   assert.strictEqual(await G.composePress(''), true, 'attachment-only posts remain supported');
   assert(buttons[0].events.includes('click'));
+  // Next can remove the editor, so a changed draft must never pass it.
+  present = true; attached = false; textbox.innerText = 'changed draft';
+  const next = button('div', 'Next'); buttons = [next];
+  await G.composePrepare('requested draft');
+  assert.strictEqual(next.events.length, 0, 'a changed draft must not advance past the editor');
+  textbox.innerText = 'requested draft';
+  next.onEvent = event => { if (event === 'pointerdown') textbox.innerText = 'changed draft'; };
+  await assert.rejects(() => G.composePrepare('requested draft'), /action target changed/);
+  assert(!next.events.includes('click'), 'a draft changed while pressing Next must not advance');
+  textbox.innerText = 'requested draft'; next.onEvent = null; next.events = [];
+  const pane = button('div', 'Post'); pane.visibility = 'hidden'; buttons = [next, pane];
+  next.onEvent = event => { if (event === 'click') { buttons = [pane]; pane.visibility = 'visible'; } };
+  await G.composePrepare('requested draft');
+  assert(next.events.includes('click'), 'the requested draft advances past Next');
+  // An unknown label is never assumed to be Post, even when it is the only control.
+  present = true; textbox.innerText = 'requested draft';
+  const unknown = button('div', 'Tovább'); buttons = [unknown];
+  assert.match(await G.composePrepare('requested draft'), /Post button not found.*Tovább.*nothing was posted/);
+  assert.deepStrictEqual(unknown.events, [], 'an unrecognised control is never pressed');
+  assert.strictEqual(await G.composePress('requested draft'), 'post button changed; nothing was posted');
+  const known = button('div', 'Közzététel'); buttons = [known];
+  assert.strictEqual(await G.composePrepare('requested draft'), true, 'a listed translated Post label is recognised');
   console.log('js composer ok');
 })().catch(e => { console.error(e); process.exit(1); });
 
@@ -128,7 +194,6 @@ assert.strictEqual(F.groupPath('https://www.facebook.com/somepage'), null);
  assert.deepStrictEqual([...m],[['/groups/1',{name:'Paris Hikers',info:['Public group · 2K members','Private group','2K members']}],['/groups/2',{name:'Solo',info:[]}]]);}
 console.log('js groupPath ok');
 assert.strictEqual(F.trunc('abcdef', 3), 'abc…');
-assert(F.ACT.test('Thích') && F.ACT.test('Reply') && !F.ACT.test('Hello'));
 console.log('js ok');
 
 // emoji must never be cut in half (a lone surrogate is invalid JSON for the Rust side)
@@ -222,7 +287,7 @@ console.log('js removed-newest ok');
         else if (!lazy) mounted = Math.min(total, mounted + 10);
       },
       querySelector: () => true,
-      querySelectorAll: () => Array.from({ length: mounted }, (_, i) => row(i)),
+      querySelectorAll: q => (q === '[role=row]' ? Array.from({ length: mounted }, (_, i) => row(i)) : []),
     };
     return g;
   };
@@ -230,7 +295,7 @@ console.log('js removed-newest ok');
     const F2 = { ...F, vtext: r => r.text };
     global.window = { __fb: F2 };
     global.document = { body: {}, documentElement: {}, querySelectorAll: () => [], querySelector: () => g };
-    global.getComputedStyle = () => ({ overflowY: 'auto', fontWeight: '400' });
+    global.getComputedStyle = () => ({ overflowY: 'auto', fontWeight: '400', visibility: 'visible' });
     new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
     return F2.chats(n);
   };
@@ -243,7 +308,109 @@ console.log('js removed-newest ok');
   const lazy = await run(mk(40, true), 400);
   assert.strictEqual(lazy.chats.length, 40); // pagination that lands after reaching the bottom is awaited
   assert.strictEqual(lazy.complete, true);
+  // Messenger's scroll box can sit inside the grid
+  const box = mk(26, false), rows = box.querySelectorAll;
+  const inner = await run({ parentElement: null, scrollHeight: 110, clientHeight: 110, querySelector: () => true, querySelectorAll: q => (q === 'div' ? [box] : q === '[role=row]' ? rows(q) : []) }, 400);
+  assert.deepStrictEqual([inner.chats.length, inner.complete], [26, true]);
+  // a row that is first drawn without its time or name is read again
+  const slow = mk(3, false), slowRows = slow.querySelectorAll;
+  let draws = 0;
+  slow.querySelectorAll = q => { const rows = slowRows(q); if (q === '[role=row]' && ++draws < 4) rows[1].text = draws < 3 ? [''] : ['Chat 1']; return rows; };
+  const redrawn = await run(slow, 400);
+  assert.deepStrictEqual(redrawn.chats.map(c => [c.name, c.time]), [['Chat 0', '1h'], ['Chat 1', '1h'], ['Chat 2', '1h']]);
+  // placeholders that never resolve: what loaded is returned, but not as the whole list
+  const stuck = mk(12, false), stuckRows = stuck.querySelectorAll;
+  const visible = { isConnected: true, getClientRects: () => [{}] };
+  stuck.querySelectorAll = q => (q.includes('loading-state') ? [visible] : q === '[role=row]' ? stuckRows(q) : []);
+  const part = await run(stuck, 400);
+  assert.deepStrictEqual([part.chats.length, part.complete], [12, false]);
+  // opening from the list: the rows on screen follow a jump back to the top only after a moment
+  {
+    const F2 = { ...F };
+    global.window = { __fb: F2 };
+    let top = 5000, shown = 5000;
+    const chatRow = i => ({ getAttribute: () => '/messages/e2ee/t/' + i + '/' });
+    const g = {
+      parentElement: null, clientHeight: 500, scrollHeight: 6000,
+      get scrollTop() { return top; },
+      set scrollTop(v) { top = Math.max(0, Math.min(v, 5500)); setTimeout(() => { shown = top; }, 80); },
+      querySelector: () => true,
+      querySelectorAll: q => (q === 'a[href]' ? Array.from({ length: 8 }, (_, i) => chatRow(Math.floor(shown / 100) + i)) : []),
+    };
+    global.document = { body: {}, querySelector: () => g, querySelectorAll: () => [] };
+    global.location = { pathname: '/messages/new/', href: 'https://www.facebook.com/messages/new/' };
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    const opened = [];
+    F2.spaOpen = async p => { opened.push(p); return true; };
+    F2.historyShown = async () => false;
+    assert.strictEqual(await F2.openFromList('/messages/e2ee/t/1/'), true);
+    assert.deepStrictEqual(opened, ['/messages/e2ee/t/1/']);
+  }
   console.log('js chats ok');
+
+  // Regression (BlindFB #30): Facebook can accept the PIN and still fail
+  // the restore itself — "Messenger could not restore your history."
+  // pinDone must surface that as a restore failure, never as success or
+  // as a wrong PIN.
+  {
+    const errText = 'Messenger could not restore your history. Check the PIN, or restore history in Messenger and retry.';
+    const input = { type: 'text', value: '123456' };
+    const dialog = {
+      innerText: 'Enter your PIN ' + errText,
+      querySelector: s => (s.includes('input') ? input : null),
+      querySelectorAll: s => {
+        if (s === '[aria-label]') return [];
+        if (s.includes('input')) return [input];
+        if (s.includes('[role=alert]')) return [{ innerText: errText }];
+        return [];
+      },
+    };
+    const F12 = { ...F, sleep: async () => {}, dismissRestore: async () => true };
+    global.window = { __fb: F12 };
+    global.document = {
+      body: {},
+      querySelector: () => null,
+      querySelectorAll: s => (s.includes('[role=dialog]') ? [dialog] : []),
+    };
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    const res = await F12.pinDone(5000);
+    assert.strictEqual(typeof res, 'string', 'pinDone must not report success on a failed restore');
+    assert.match(res, /could not restore your chat history/i);
+    assert.match(res, /Messenger app first/);
+    console.log('js pinDone restore failure ok');
+  }
+  // the same words as CHAT CONTENT must not read as a restore failure:
+  // the main area holds a conversation grid whose preview says them.
+  // And the full-page form (main showing the failure instead of any
+  // conversation) must still be named (Codex review, PR #85).
+  {
+    const runMain = async main => {
+      const F13 = { ...F, sleep: async () => {}, dismissRestore: async () => true };
+      global.window = { __fb: F13 };
+      global.document = {
+        body: {},
+        querySelector: s => (s.includes('[role=main]') ? main : null),
+        querySelectorAll: s => (s.includes('[role=main]') ? [main] : []),
+      };
+      new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+      return F13.pinDone(5000);
+    };
+    const chatMain = {
+      innerText: 'Chats Alice I could not restore a deleted photo 1h',
+      querySelector: s => (s.includes('[role=grid]') || s.includes('[role=log]') ? {} : null),
+      querySelectorAll: () => [],
+    };
+    assert.strictEqual(await runMain(chatMain), true, 'chat content mentioning restore is not a restore failure');
+    const pageMain = {
+      innerText: 'Messenger could not restore your history. Check the PIN, or restore history in Messenger and retry.',
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const res2 = await runMain(pageMain);
+    assert.strictEqual(typeof res2, 'string', 'the full-page failure form is still named');
+    assert.match(res2, /could not restore your chat history/i);
+    console.log('js pinDone restore scope ok');
+  }
 
   // composer focus: Facebook keeps a hidden notifications dialog mounted, which must not block input;
   // a visible dialog still does
@@ -365,7 +532,7 @@ console.log('js removed-newest ok');
     const ctx = vm.createContext({ window: {}, document: doc, location: { href: 'https://www.facebook.com/fixture/posts/1' }, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, URL, setTimeout });
     vm.runInContext(src, ctx);
     const G = ctx.window.__fb;
-    Object.assign(G, { sleep: async () => {}, waitFor: async f => f(), vtext: e => e?.text || [], num: () => 0, scrollerOf: () => null });
+    Object.assign(G, { sleep: async () => {}, waitFor: async f => f(), vtext: e => e?.text || [], num: () => 0, scrollerOf: () => null, commentText: a => a.text[2] });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx);
     return Array.from((await G.postView(n)).lines).filter(l => /^cu?\t/.test(l));
   };
@@ -569,7 +736,7 @@ console.log('js removed-newest ok');
     const ctx = vm.createContext({ window: { scrollBy: () => scans.next() }, document: doc, location: { href: 'https://www.facebook.com/groups/1/members' }, URL, setTimeout, Date, innerHeight: 800, getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) });
     vm.runInContext(src, ctx);
     const G = ctx.window.__fb;
-    Object.assign(G, { sleep: async () => {}, waitFor: async f => f(), vtext: (e, visibleOnly) => e.text.filter(x => !(visibleOnly && x.hidden)).map(x => x.hidden ? x.t : x) });
+    Object.assign(G, { sleep: async () => {}, busy: () => false, waitFor: async f => f(), vtext: (e, visibleOnly) => e.text.filter(x => !(visibleOnly && x.hidden)).map(x => x.hidden ? x.t : x) });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/ops.js'), 'utf8'), ctx);
     return JSON.parse(JSON.stringify((await G.groupMembers(n)).rows));
   };
@@ -632,6 +799,46 @@ console.log('js removed-newest ok');
   console.log('js search kinds ok');
 })();
 
+// own message by layout: a long bubble wraps to its full width and starts left of 20% of the row
+(() => {
+  const vm = require('vm');
+  const ctx = vm.createContext({ window: {}, document: {}, location: { href: 'https://www.facebook.com/' }, URL, setTimeout });
+  vm.runInContext(src, ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8'), ctx);
+  // gaps measured live 2026-12-08 in a 599px row
+  const row = (left, right) => {
+    const bubble = { getBoundingClientRect: () => ({ left, right, width: right - left, height: 56 }) };
+    return {
+      getBoundingClientRect: () => ({ left: 0, right: 599, width: 599 }),
+      querySelectorAll: s => (s === '[dir=auto],img,video' ? [bubble] : []),
+      querySelector: () => null,
+      matches: () => false,
+    };
+  };
+  const mine = (l, r) => ctx.window.__fb.parseMessage(row(l, r)).mine;
+  assert.strictEqual(mine(101, 579), true, 'long own message');
+  assert.strictEqual(mine(512, 575), true, 'short own message');
+  assert.strictEqual(mine(14, 42), false, 'incoming message');
+  assert.strictEqual(mine(71, 528), false, 'centered notice');
+  assert.strictEqual(mine(20, 579), false, 'full-width row');
+  console.log('js own message ok');
+})();
+
+// message actions: Messenger's roving focus leaves every message cell at tabindex -1 (live 2026-12-08)
+(() => {
+  const vm = require('vm');
+  const ctx = vm.createContext({ window: {}, document: {}, location: { href: 'https://www.facebook.com/' }, URL, setTimeout });
+  vm.runInContext(src, ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8'), ctx);
+  const cell = { name: 'cell' }, button = { name: 'button' }, current = { name: 'current' };
+  const row = map => ({ querySelector: s => map[s] || null });
+  const pick = ctx.window.__fb.msgFocusable;
+  assert.strictEqual(pick(row({ '[tabindex="0"]': current, '[tabindex]:not([role=button])': cell })), current, 'focus holder first');
+  assert.strictEqual(pick(row({ '[tabindex]:not([role=button])': cell, '[tabindex]': button })), cell, 'roving cell');
+  assert.strictEqual(pick(row({})), null, 'nothing focusable');
+  console.log('js message focus ok');
+})();
+
 (async () => {
   // feed step: a shared post's original author heads an unmarked linked
   // heading, and an ad's label is SVG text behind a chain of <use> references
@@ -648,7 +855,7 @@ console.log('js removed-newest ok');
     const msgEl = { querySelectorAll: () => [] };
     const card = {
       querySelector: sel => (sel.includes('profile_name') ? profileEl : sel.includes('story_message') ? msgEl : null),
-      querySelectorAll: sel => (sel === 'a[href]' ? [timeAnchor] : sel.includes('profile_name') ? [profileEl] : sel === 'h2,h3,h4,h5,h6' ? [heading] : []),
+      querySelectorAll: sel => (sel === 'a[href]' ? [timeAnchor] : sel === '[data-ad-rendering-role=profile_name]' ? [profileEl] : sel === 'h2,h3,h4,h5,h6' ? [heading] : []),
       getAttribute: () => null,
     };
     // its own context: the other async blocks still use the shared globals
@@ -681,7 +888,7 @@ console.log('js removed-newest ok');
     const msgEl = { querySelectorAll: () => [] };
     const card = {
       querySelector: sel => (sel.includes('profile_name') ? profileEl : sel.includes('story_message') ? msgEl : null),
-      querySelectorAll: sel => (sel === 'a[href]' ? [timeAnchor] : sel.includes('profile_name') ? [profileEl] : sel === 'h2,h3,h4,h5,h6' ? [heading] : []),
+      querySelectorAll: sel => (sel === 'a[href]' ? [timeAnchor] : sel === '[data-ad-rendering-role=profile_name]' ? [profileEl] : sel === 'h2,h3,h4,h5,h6' ? [heading] : []),
       getAttribute: () => null,
     };
     const document = { createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [], querySelector: () => null, getElementById: () => null };

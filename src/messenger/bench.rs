@@ -153,7 +153,6 @@ fn bench_chats_5000() {
     let cache = ChatCache {
         uid: "1".into(),
         at: Instant::now(),
-        n: 5000,
         complete: true,
         list: list.into(),
     };

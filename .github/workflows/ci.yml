@@ -4,28 +4,33 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+# a new push to a pull request makes the older run pointless; every other run is on its own and finishes
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     strategy:
+      # one platform's failure must not hide the others' results
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - run: cargo build --release
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node tests/js.test.js
-      - run: node tests/friend.test.js
-      - run: node tests/media.test.js
       - run: node -e "for (const f of require('fs').readdirSync('js')) require('child_process').execFileSync(process.execPath, ['--check', 'js/' + f])"
+      - run: node --test --test-reporter=spec tests/js.test.js tests/friend.test.js tests/media.test.js
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
       - run: node tests/e2e-isolation.mjs
         env:
           CHROME: ${{ runner.os == 'Linux' && 'google-chrome' || runner.os == 'macOS' && '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' || 'C:\Program Files\Google\Chrome\Application\chrome.exe' }}

@@ -161,10 +161,7 @@ async fn collect(d: &Daemon, b: &Browser, t: &Tab, url: &str, args: &Args, out: 
     let mut count = 0;
     let mut seen_urls = std::collections::HashSet::new();
     let mut last = Instant::now();
-    while count < n
-        && last.elapsed() < Duration::from_secs(12)
-        && t0.elapsed() < Duration::from_secs(90)
-    {
+    while last.elapsed() < Duration::from_secs(12) && t0.elapsed() < Duration::from_secs(90) {
         let posts = step(b, t).await?;
         if !posts.is_empty() {
             last = Instant::now();
@@ -176,6 +173,16 @@ async fn collect(d: &Daemon, b: &Browser, t: &Tab, url: &str, args: &Args, out: 
         {
             count += 1;
             out.line(format_post(&d.refs, &p, urls));
+        }
+        if count >= n {
+            break;
+        }
+        // the last cards of a finished timeline can still be rendering
+        let settle = if count == 0 { 5000 } else { 1500 };
+        if last.elapsed() > Duration::from_millis(settle)
+            && b.eval(t, "window.__fbFeed.ended()").await? == Value::Bool(true)
+        {
+            break;
         }
         b.eval(t, "window.__fbFeed.scroll()").await?;
         tokio::time::sleep(Duration::from_millis(150)).await;

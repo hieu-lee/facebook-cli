@@ -5,24 +5,67 @@
  const dialogs=()=>[...document.querySelectorAll('[role=dialog]')];
  const btnText=b=>clean(b.innerText||'');
  // ---- post composer
- F.composeOpen=async()=>{
+ const POST=/^(Post|Đăng|Publier|Publicar|Posten|Veröffentlichen|Pubblica|Plaatsen|Opublikuj|Přidat|Zveřejnit|Pridať|Uverejniť|Paylaş|Опубликовать|Опублікувати|Publicera|Publiser|Julkaise|Közzététel)$/i;
+ const NEXT=/^(Next|Tiếp|Tiếp tục|Suivant|Siguiente|Próximo|Seguinte|Weiter|Avanti|Volgende|Dalej|Další|Ďalej|İleri|Далее|Далі|Nästa|Næste|Neste|Seuraava)$/i;
+ const actionLabel=b=>clean(b.getAttribute('aria-label')||btnText(b));
+ const actionControls=d=>[...d.querySelectorAll('[role=button],button')];
+ // What the screen shows when a step fails: labels only, never draft text. A control in or
+ // around an editor keeps only its aria-label: its innerText would carry the draft.
+ const EDITABLE='[contenteditable]:not([contenteditable=false]),textarea,[role=textbox]';
+ const safeLabel=b=>clean(b.getAttribute('aria-label')||(b.closest(EDITABLE)||b.querySelector?.(EDITABLE)?'':btnText(b)));
+ const composerState=d=>{
+  const labels=d?[...new Set(actionControls(d).filter(F.visible).map(b=>safeLabel(b).slice(0,40)).filter(Boolean))].slice(0,14).join(' | '):'';
+  const title=d?clean(d.querySelector('[role=heading],h2')?.innerText).slice(0,50):'';
+  return ` (dialog "${title}", page language ${document.documentElement?.lang||'unknown'}, buttons: ${labels||'none'})`;
+ };
+ // In any language the composer card is its text button followed by labelled
+ // shortcuts (Live video, Photo/video, ...). Menu buttons such as a profile's
+ // "Share a thought..." note are not it.
+ const isComposerTrigger=b=>{
+  if(b.getAttribute('aria-label')||b.getAttribute('aria-haspopup')||btnText(b).length<=6)return false;
+  let card=b.parentElement;
+  while(card&&card.querySelectorAll('[role=button]').length<2)card=card.parentElement;
+  const buttons=card?[...card.querySelectorAll('[role=button]')]:[];
+  return buttons[0]===b&&buttons.length>=3&&buttons.length<=5&&buttons.slice(1).every(x=>x.getAttribute('aria-label'));
+ };
+ F.composeOpen=async(group=false)=>{
   const m=await waitFor(()=>main(),15000);
   if(!m)return 'no main';
+  /* an address can lead elsewhere, where the composer would post to the own feed */
+  if(group&&!/^\/groups\/(?!(feed|discover|joins)\b)[^/]+\/?$/.test(location.pathname))return 'this group did not open; nothing was posted';
   const trigger=await waitFor(()=>{
+   if(group&&/can-join|pending/.test(F.groupState()))return 'you are not a member of this group; nothing was posted';
+   const all=[...m.querySelectorAll('[role=button]')];
+   const named=all.find(b=>/^(What.s on your mind|Write something|Bạn đang nghĩ gì|Bạn viết gì đi|Écrivez quelque chose|Exprimez-vous|Que voulez-vous dire)/i.test(btnText(b)))||all.find(isComposerTrigger);
+   if(named)return named;
+   if(group)return null;
    const regs=[...m.querySelectorAll('[role=region]')];
-   for(const r of regs){const h=r.querySelector('h1,h2,h3,h4');if(!h)continue;const b=[...r.querySelectorAll('[role=button]')].find(b=>btnText(b).length>6);if(b)return b;}
-   return [...m.querySelectorAll('[role=button]')].find(b=>/^(What.s on your mind|Bạn đang nghĩ gì|Exprimez-vous|Que voulez-vous dire)/i.test(btnText(b)))||null;
+   for(const r of regs){const h=r.querySelector('h1,h2,h3,h4');if(!h)continue;const b=[...r.querySelectorAll('[role=button]')].find(b=>btnText(b).length>6&&!b.getAttribute('aria-haspopup'));if(b)return b;}
+   return null;
   },15000);
   if(!trigger)return 'no composer button';
+  if(typeof trigger==='string')return trigger;
+  await waitFor(()=>document.readyState==='complete'&&performance.now()>2500,6000,100);
   trigger.click();
   const d=await waitFor(()=>dialogs().find(d=>d.querySelector('[role=textbox]')),10000);
   if(!d)return 'composer did not open';
+  // Notes and profile editors also hold a textbox, but only the post composer takes files.
+  if(!await waitFor(()=>d.querySelector('input[type=file]'),3000,100))return 'opened the wrong dialog instead of the post composer'+composerState(d)+'; nothing was posted';
   const tb=d.querySelector('[role=textbox]');tb.focus();
   return true;
  };
- F.composeDialog=()=>dialogs().find(d=>d.querySelector('[role=textbox]'));
+ /* the composer in use once it is known, and whether its Next was pressed, which can remove the editor */
+ let composer=null,advanced=false,sharing=false;
+ F.useSharing=d=>{composer=d;advanced=false;sharing=true};
+ const SHARE=/^(Share|Share now|Chia sẻ|Chia sẻ ngay|Partager|Partager maintenant)$/i;
+ F.composeDialog=()=>{
+  const k=composer;
+  /* behind a share composer the shared post stays open, with a text box for comments */
+  if(sharing)return k.isConnected&&F.visible(k)?k:null;
+  return k&&k.isConnected?k:dialogs().find(d=>d.querySelector('[role=textbox]'));
+ };
  F.composeFocus=()=>{const d=F.composeDialog();const tb=d&&d.querySelector('[role=textbox]');if(!tb)return false;tb.focus();return true;};
- F.composeCheck=text=>{const d=F.composeDialog();if(!d)return 'no composer; nothing was posted';const draft=clean(d.querySelector('[role=textbox]').innerText);return draft===clean(text)?true:!draft?'composer text is empty; nothing was posted':'composer text does not match the requested text; nothing was posted';};
+ F.composeCheck=text=>{const d=F.composeDialog();if(!d)return 'no composer; nothing was posted';const tb=d.querySelector('[role=textbox]');const draft=tb?clean(tb.innerText):'';if(advanced&&!draft)return true; /* compared before Next; the settings pane shows no draft */ return draft===clean(text)?true:!draft?'composer text is empty; nothing was posted':'composer text does not match the requested text; nothing was posted';};
  // the bytes arrive beforehand as base64 chunks (upBegin/upChunk in msg.js), one CDP call each
  F.composeAttach=async(name,mime)=>{
   const parts=window.__fbUp;window.__fbUp=null;
@@ -41,19 +84,31 @@
  const first=t=>clean(t).split('\n')[0].trim();
  F.composeAudience=async(kind)=>{
   const d=F.composeDialog();if(!d)return 'no composer';
-  const audienceButton=()=>{const dialog=F.composeDialog();return dialog&&[...dialog.querySelectorAll('[role=button]')].find(e=>/\./.test(e.getAttribute('aria-label')||'')&&btnText(e).length>0&&btnText(e).length<30);};
+  const visible=e=>F.visible(e)&&!e.closest?.('[aria-hidden=true],[hidden],[inert]');
+  /* a labelled button showing the audience, or (since late 2026) a row "Post audience" with the audience below */
+  const audienceButton=()=>{const dialog=F.composeDialog();return dialog&&[...dialog.querySelectorAll('[role=button]')].find(e=>visible(e)&&(/\./.test(e.getAttribute('aria-label')||'')&&btnText(e).length>0&&btnText(e).length<30||/^(Post audience|Đối tượng của bài viết|Audience de la publication)\n./i.test(btnText(e))));};
+  const chosen=b=>btnText(b).split('\n').pop().trim();
   const ab=audienceButton();
   if(!ab)return 'no audience button';
-  if(AUD[kind].test(first(ab.innerText)))return true;
+  if(AUD[kind].test(chosen(ab)))return true;
   ab.click();
-  const lab=await waitFor(()=>[...d.querySelectorAll('label')].find(l=>AUD[kind].test(first(l.innerText))),6000);
+  const visibleDialogs=()=>dialogs().filter(visible);
+  const lab=await waitFor(()=>{
+   const choices=[...new Set(visibleDialogs().flatMap(p=>[...p.querySelectorAll('label,[role=radio],[role=option]')]))].filter(l=>visible(l)&&AUD[kind].test(first(l.innerText||l.getAttribute('aria-label'))));
+   const options=choices.filter(l=>!choices.some(other=>other!==l&&l.contains(other)));
+   return options.length===1?options[0]:null;
+  },6000);
   if(!lab)return 'audience option not found';
   lab.click();
   await sleep(300);
-  const done=[...d.querySelectorAll('[role=button]')].filter(b=>btnText(b)).pop();
-  if(done)done.click();
+  const done=await waitFor(()=>{
+   const buttons=[...new Set(visibleDialogs().flatMap(p=>[...p.querySelectorAll('[role=button],button')]))].filter(b=>visible(b)&&F.enabled(b)&&/^(Done|Xong|Terminé|Hotovo|Готово|Valmis|Listo|Concluir|Fertig|Fine|Klaar|Bitti|Gotowe|Klar|Færdig|Ferdig)$/i.test(first(b.innerText||b.getAttribute('aria-label'))));
+   return buttons.length===1?buttons[0]:null;
+  },6000);
+  if(!done)return 'audience confirmation button not found; nothing was posted';
+  done.click();
   await sleep(200);
-  const current=await waitFor(()=>{const b=audienceButton();return b&&AUD[kind].test(first(b.innerText))},3000);
+  const current=await waitFor(()=>{const b=audienceButton();return b&&AUD[kind].test(chosen(b))},3000);
   return current?true:'audience change not confirmed; nothing was posted';
  };
  const setVal=(el,v)=>{const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;const set=Object.getOwnPropertyDescriptor(proto,'value').set;set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
@@ -157,18 +212,33 @@
  // The profile header mounts after DOMContentLoaded: wait for the tab strip, then for the relationship control, before concluding there is none.
  F.friendWait=async()=>{const m=await waitFor(()=>{const m=main();return m&&m.querySelector('[role=tablist]')&&m},15000);if(!m)return 'no-profile';const st=await waitFor(()=>{const s=F.friendState();return s!=='no-button'?s:null},5000,200);return st||'no-button';};
  F.friendAdd=async()=>{const st=F.friendState();if(st!=='can-add')return st;const b=friendButton();if(!b)return 'no-button';b.click();const ok=await waitFor(()=>{const s=F.friendState();return s==='requested'||s==='friends'?s:null;},8000,200);return ok||'unconfirmed';};
- const postButtons=()=>{const d=F.composeDialog();return d?[...d.querySelectorAll('[role=button],button')].filter(b=>F.visible(b)&&/^(Post|Đăng|Publier)$/i.test(clean(b.getAttribute('aria-label')||btnText(b)))):[];};
+ const postButtons=()=>{const d=F.composeDialog();return d?actionControls(d).filter(b=>{if(!F.visible(b))return false;const l=actionLabel(b);return POST.test(l)||sharing&&SHARE.test(l);}):[];};
  const postButton=()=>{const bs=postButtons();return bs.length===1?bs[0]:null;};
+ const nextButton=()=>{const d=F.composeDialog();const bs=d?actionControls(d).filter(b=>F.visible(b)&&NEXT.test(actionLabel(b))):[];return bs.length===1?bs[0]:null;};
  // Retained audience panes can put Done after Post; order is not action identity.
- F.composePrepare=async()=>{
+ F.composePrepare=async text=>{
   if(!F.composeDialog())return 'no composer';
-  const post=await waitFor(()=>{const b=postButton();return b&&F.enabled(b)?b:null},60000,150);
+  const post=await waitFor(()=>{
+   const b=postButton();if(b&&F.enabled(b))return b;
+   // Some accounts get Next, then a settings pane holding Post. Next publishes nothing,
+   // but it can remove the editor, so this is the last chance to compare the draft.
+   // A settings pane's Post is found by the POST list only. Guessing among its
+   // unlabelled toggles could press the wrong one; an unknown word fails and names the buttons.
+   const n=!advanced&&nextButton();
+   if(n&&F.enabled(n)&&F.composeCheck(text)===true){
+    const d=F.composeDialog();
+    F.press(n,{valid:()=>n===nextButton()&&F.enabled(n)&&F.composeCheck(text)===true});
+    composer=d;advanced=true;
+   }
+   return null;
+  },60000,150);
   if(!post){
    const d=F.composeDialog();if(!d)return 'composer disappeared before Post became ready; nothing was posted';
    const bs=postButtons();
-   const reason=!clean(d.querySelector('[role=textbox]').innerText)&&!d.querySelector('img[src^="blob:"],img[src^="data:"],video')?'composer text is empty and no attachments were found':!bs.length?'Post button not found':bs.length>1?'multiple visible Post buttons found':'Post button is disabled';
+   const tb=d.querySelector('[role=textbox]');
+   const reason=tb&&!clean(tb.innerText)&&!d.querySelector('img[src^="blob:"],img[src^="data:"],video')?'composer text is empty and no attachments were found':!bs.length?'Post button not found':bs.length>1?'multiple visible Post buttons found':'Post button is disabled';
    const progress=[...d.querySelectorAll('[role=progressbar]')].some(F.visible)?'; progress indicator visible':'';
-   return reason+progress+'; nothing was posted';
+   return reason+progress+composerState(d)+'; nothing was posted';
   }
   F.press(post,{events:['pointerover','mouseover'],valid:()=>post===postButton()&&F.enabled(post)});
   await sleep(0);
@@ -212,41 +282,70 @@
   const gone=await waitFor(()=>!act.isConnected,10000,200);
   return gone?true:'delete not confirmed by facebook';
  };
- F.commentFocus=()=>{
-  const r=postRoot();if(!r)return 'no post';
-  const tbs=[...r.querySelectorAll('[role=textbox][contenteditable=true]')];
-  const tb=tbs[tbs.length-1];
+ F.commentFocus=async()=>{
+  if(!postRoot())return 'no post';
+  /* the box can come a few seconds after the post */
+  const tb=await waitFor(()=>[...postRoot()?.querySelectorAll('[role=textbox][contenteditable=true]')||[]].pop(),10000,100);
   if(!tb)return 'no comment box';
   tb.scrollIntoView({block:'center'});tb.focus();return true;
  };
- // remember the comments already there; `commentSent` is true once a NEW one carries our text
- F.commentMark=()=>{const r=postRoot();window.__fbCmtBefore=new WeakSet(r?r.querySelectorAll('[role=article][aria-label]'):[]);return true;};
- F.commentSent=text=>{
-  const r=postRoot();if(!r||!window.__fbCmtBefore)return false;
-  const want=clean(text).toLowerCase();
-  // our submit empties the comment box; a box still holding text means ours is pending or failed, so a
-  // matching comment that appeared is somebody else's
-  const tbs=[...r.querySelectorAll('[role=textbox][contenteditable=true]')];
-  const box=tbs[tbs.length-1];
-  if(box&&clean(box.innerText||''))return false;
-  // a chunk that IS our text ("ok" must not match someone else's "this looks okay"); multi-line text falls back to containment
-  const multi=want.includes('\n');
-  return [...r.querySelectorAll('[role=article][aria-label]')].some(a=>{
-   if(window.__fbCmtBefore.has(a))return false;
-   if(multi)return clean(a.innerText||'').toLowerCase().includes(want);
-   return vtext(a).some(c=>clean(c).toLowerCase()===want);
-  });
+ /* a group can hold a post back until an admin approves it; its author sees it all the same */
+ F.awaitsApproval=()=>{
+  if(/\/pending/.test(location.pathname))return true;
+  /* what people wrote does not count */
+  const r=(postRoot()||document.body).cloneNode(true);
+  for(const e of r.querySelectorAll('[data-ad-rendering-role=story_message],[role=article][aria-label]'))e.remove();
+  return vtext(r).some(c=>c.length<200&&/pending (admin )?approval|(waiting|wait) for (admin )?approval|chờ (quản trị viên )?(phê )?duyệt|en attente d.approbation/i.test(c));
+ };
+ /* Right before Enter: remember the comments already there and what the box holds, which can differ from
+    what was typed (a reply starts with a name, ":)" becomes an emoji). `commentSent` is true once a NEW
+    comment says exactly that: "ok" must not match someone else's "this looks okay". */
+ let sending=null;
+ const oneLine=s=>clean(s).replace(/\s+/g,' ');
+ F.commentMark=()=>{
+  const box=document.activeElement,text=box?.isContentEditable?oneLine(F.postText(box)):'';
+  sending={box,text,before:new Set(document.querySelectorAll(F.COMMENT))};
+  return !!text||'the comment box is empty; nothing was commented';
+ };
+ F.commentSent=()=>{
+  const r=postRoot();if(!r)return false;
+  /* our submit empties the box; one still holding text means ours is pending or failed, so a matching
+     comment that appeared is somebody else's */
+  if(sending.box.isConnected&&clean(sending.box.innerText))return false;
+  return [...r.querySelectorAll(F.COMMENT)].some(a=>!sending.before.has(a)&&F.commentParts(a)[0]===sending.text);
+ };
+ /* what `react` acts on: the post, or one of its comments ({button,id}) */
+ let reacting=null;
+ F.reactOn=target=>{reacting=target};
+ const likeButton=()=>{if(reacting)return reacting.button.isConnected?reacting.button:null;const m=postRoot()?.querySelector('[data-ad-rendering-role=like_button]');return m&&(m.closest('[role=button]')||m)};
+ /* The reaction of this account to the post on the page, from Facebook's data store: its place in the
+    reaction picker, -1 for none, undefined when the store does not tell. The button's label names the
+    author too and differs by language, so it cannot be relied on. */
+ const viewerReaction=()=>{
+  try{
+   const u=new URL(location.href),token=reacting?reacting.id:u.searchParams.get('story_fbid')||u.searchParams.get('fbid')||u.searchParams.get('v')||u.pathname.split('/').filter(Boolean).pop();
+   const src=window.require('CometRelayEnvironment').getStore().getSource();
+   /* the address holds either form of a post's id; both lead to the post's feedback record. The address
+      of a reply names the comment above it as well */
+   const comment=url=>{const q=new URL(url,location.href).searchParams;return q.get('reply_comment_id')||q.get('comment_id')};
+   const here=r=>reacting?!!r.url?.includes(token)&&comment(r.url)===token:r.post_id===token||!!r.url?.includes(token)&&!r.url.includes('comment_id');
+   for(const id of token?src.getRecordIDs():[]){
+    const r=src.get(id);if(!r||!here(r))continue;
+    const f=r.feedback?.__ref?src.get(r.feedback.__ref):r,keys=Object.keys(f||{});
+    const own=keys.find(k=>k.startsWith('viewer_feedback_reaction_info')),all=keys.find(k=>k.startsWith('supported_reaction_infos'));
+    if(own&&f[all]?.__refs)return f[own]?f[all].__refs.indexOf(f[own].__ref):-1;
+   }
+  }catch(e){}
  };
  F.likeInfo=async()=>{
-  const m=await waitFor(()=>{const r=postRoot();return r&&r.querySelector('[data-ad-rendering-role=like_button]')},8000,100);
-  if(!m)return null;
-  const l=m.closest('[role=button]')||m;
+  const l=await waitFor(likeButton,8000,100);
+  if(!l)return null;
   l.scrollIntoView({block:'center'});
   const rc=l.getBoundingClientRect();
   const label=l.getAttribute('aria-label')||'';
-  return {x:rc.x+rc.width/2,y:rc.y+rc.height/2,label};
+  return {x:rc.x+rc.width/2,y:rc.y+rc.height/2,label,current:viewerReaction()};
  };
- F.likePress=()=>{const r=postRoot();const m=r&&r.querySelector('[data-ad-rendering-role=like_button]');const l=m&&(m.closest('[role=button]')||m);if(!l)return false;F.press(l);return true;};
+ F.likePress=()=>{const l=likeButton();if(!l)return false;F.press(l);return true;};
 })();
 (()=>{
  const F=window.__fb;
