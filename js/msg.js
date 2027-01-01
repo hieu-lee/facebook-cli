@@ -163,6 +163,42 @@
  };
  // Facebook keeps a hidden (zero-size) notifications dialog mounted; only a visible dialog blocks input
  const openDialog=()=>[...document.querySelectorAll('[role=dialog]')].some(F.visible);
+ const shownDialog=()=>[...document.querySelectorAll('[role=dialog]')].find(F.visible)||null;
+ // what a blocking dialog IS, in the error: its heading plus its button labels (never field text)
+ const dialogInfo=d=>{
+  if(!d)return '';
+  let title='';
+  const h=typeof d.querySelector==='function'?d.querySelector('h1,h2,[role=heading]'):null;
+  title=clean((h&&h.innerText)||(d.getAttribute&&d.getAttribute('aria-label'))||'');
+  if(!title)title=(clean(d.innerText||'').split('\n')[0]||'');
+  if(title.length>60)title=title.slice(0,60);
+  const btns=typeof d.querySelectorAll==='function'?[...d.querySelectorAll('[role=button],button')].filter(b=>F.visible(b)).map(b=>clean(b.innerText||(b.getAttribute&&b.getAttribute('aria-label'))||'')).filter(Boolean).map(t=>t.length>30?t.slice(0,30):t).slice(0,8):[];
+  return (title?` (dialog "${title}"`:' (dialog')+(btns.length?`, buttons: ${btns.join(', ')}`:'')+')';
+ };
+ const dialogError=()=>Error('Messenger dialog blocks input'+dialogInfo(shownDialog())+'; inspect with `fb page`');
+ const dialogBtns=d=>typeof d.querySelectorAll==='function'?[...d.querySelectorAll('[role=button],button')].filter(b=>F.visible(b)):[];
+ const btnText=b=>clean(b.innerText||(b.getAttribute&&b.getAttribute('aria-label'))||'');
+ // buttons that only ever dismiss or defer a prompt; never a primary action (Continue, Turn on,
+ // Allow, Delete, Send) — a prompt with one of those stays up and gets named instead
+ const DISMISS=/^(close|not now|cancel|remind me later|skip|dismiss|zavřít|teď ne|zrušit|připomenout později|přeskočit|zavrieť|teraz nie|zrušiť|pripomenúť neskôr|preskočiť|bezárás|most nem|mégse|kihagyás|schließen|jetzt nicht|abbrechen|später erinnern|überspringen|fermer|pas maintenant|annuler|me le rappeler plus tard|ignorer|cerrar|ahora no|cancelar|recordármelo más tarde|omitir|fechar|agora não|lembrar mais tarde|pular|chiudi|non ora|annulla|ricordamelo più tardi|salta|sluiten|niet nu|annuleren|later herinneren|overslaan|zamknij|nie teraz|anuluj|przypomnij później|pomiń|закрыть|не сейчас|отмена|напомнить позже|пропустить|kapat|şimdi değil|iptal|daha sonra hatırlat|atla)$/i;
+ // OK confirms when there is another choice: it only dismisses as a dialog's sole button
+ const ACKNOWLEDGE=/^(got it|ok|rozumím|értettem|verstanden|compris|entendido|entendi|ho capito|begrepen|rozumiem|понятно|anladım)$/i;
+ // clear whatever prompt sits over the thread when — and only when — it is safe to clear: a dialog
+ // with a field of its own (a PIN, a recipient search, a composer) is never auto-answered, and a
+ // dialog with no dismiss button stays up; the caller then names it instead of a bare failure
+ const clearDialogs=async()=>{
+  for(let round=0;round<4;round++){
+   const d=shownDialog();
+   if(!d)return true;
+   if(typeof d.querySelector==='function'&&d.querySelector('input,textarea,[role=textbox],[contenteditable=true]'))return false;
+   const all=dialogBtns(d),btn=all.find(b=>DISMISS.test(btnText(b)))||(all.length===1&&ACKNOWLEDGE.test(btnText(all[0]))?all[0]:null);
+   if(!btn)return false;
+   btn.click();
+   await waitFor(()=>!F.visible(d),4000,100);
+  }
+  return !shownDialog();
+ };
+ F.clearDialogs=clearDialogs;
  // A one-to-one chat Facebook moved to end-to-end encryption keeps its old thread, read-only: in place of
  // the composer, MWDefaultE2eeThreadBlockedComposer shows "This chat is now secured..." and one Continue
  // button that opens the secure chat with the same person. Found by component, not by its words: a blocked
@@ -185,7 +221,7 @@
  F.e2eeContinue=e2eeContinue;
  F.focusComposer=async()=>{
   await dismissRestore();
-  if(openDialog())throw Error('Messenger dialog blocks input; inspect with `fb page`');
+  if(!await clearDialogs())throw dialogError();
   const box=()=>document.querySelector('[role=textbox][contenteditable=true]');
   let tb=await waitFor(()=>box()||e2eeContinue(),8000,100);
   // a chat Facebook moved to end-to-end encryption: its Continue opens the secure chat with the same person
@@ -194,8 +230,14 @@
    /* `send` tells a new message from the ones already there: they have to be there */
    await F.historyShown(20000);
   }
-  if(!tb)return false;
+  if(!tb){
+   // a prompt that landed while waiting explains the missing composer; one that appeared over an
+   // existing composer is left for the focus check below
+   if(shownDialog()&&!await clearDialogs())throw dialogError();
+   return false;
+  }
   tb.focus();
+  if(document.activeElement!==tb&&shownDialog())throw dialogError();
   return document.activeElement===tb;
  };
  F.composerMatches=text=>{const tb=document.querySelector('[role=textbox][contenteditable=true]');return !!tb&&document.activeElement===tb&&!openDialog()&&clean(tb.innerText)===clean(text)};

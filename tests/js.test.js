@@ -439,6 +439,83 @@ console.log('js removed-newest ok');
   assert.strictEqual(load([hidden, shown], true).composerMatches('hi'), false);
   console.log('js composer dialog ok');
 
+  // composer focus: a dismissible prompt over the thread is closed, then the composer takes focus;
+  // a dialog with a field of its own is never auto-answered, and the error names it
+  const load2 = dlg => {
+    const box = { focus() { global.document.activeElement = box; }, innerText: 'hi' };
+    const F2 = { ...F, dismissRestore: async () => true, waitFor: async f => f() };
+    global.window = { __fb: F2 };
+    global.document = {
+      activeElement: null,
+      querySelectorAll: sel => (sel === '[role=dialog]' ? [dlg] : []),
+      querySelector: sel => (sel === '[role=textbox][contenteditable=true]' ? box : null),
+    };
+    new Function(fs.readFileSync(path.join(__dirname, '../js/msg.js'), 'utf8')).call(global.window);
+    return F2;
+  };
+  {
+    let dismissed = false;
+    const notNow = { isConnected: true, getClientRects: () => [{}], innerText: 'Not now', getAttribute: () => null,
+      click() { dismissed = true; prompt.getClientRects = () => []; } };
+    const prompt = { isConnected: true, getClientRects: () => [{}], innerText: 'Get notified', getAttribute: () => null,
+      querySelector: () => null, querySelectorAll: sel => (sel.includes('button') ? [notNow] : []) };
+    assert.strictEqual(await load2(prompt).focusComposer(), true);
+    assert.strictEqual(dismissed, true, 'the prompt was dismissed instead of blocking the send');
+  }
+  {
+    let continued = false;
+    const cont = { isConnected: true, getClientRects: () => [{}], innerText: 'Continue', getAttribute: () => null,
+      click() { continued = true; } };
+    const pinDlg = { isConnected: true, getClientRects: () => [{}], innerText: 'Enter your PIN to restore',
+      getAttribute: n => (n === 'aria-label' ? 'Enter your PIN' : null),
+      querySelector: sel => (sel.includes('input') ? {} : null),
+      querySelectorAll: sel => (sel.includes('button') ? [cont] : []) };
+    await assert.rejects(load2(pinDlg).focusComposer(), /dialog "Enter your PIN"/);
+    assert.strictEqual(continued, false, 'a dialog with an input keeps its Continue unpressed');
+  }
+  // only a dismissing button is pressed, whatever the order; OK counts when it is the sole button
+  const button = (label, pressed, close) => ({ isConnected: true, getClientRects: () => [{}], innerText: label,
+    getAttribute: () => null, click() { pressed.push(label); close(); } });
+  const question = labels => {
+    const pressed = [];
+    const d = { isConnected: true, getClientRects: () => [{}], innerText: 'A question', getAttribute: () => null,
+      querySelector: () => null, querySelectorAll: sel => (sel.includes('button') ? buttons : []) };
+    const buttons = labels.map(l => button(l, pressed, () => { d.getClientRects = () => []; }));
+    return { d, pressed };
+  };
+  for (const [labels, want] of [[['OK', 'Cancel'], ['Cancel']], [['Turn on', 'Not now'], ['Not now']], [['OK'], ['OK']]]) {
+    const { d, pressed } = question(labels);
+    assert.strictEqual(await load2(d).focusComposer(), true);
+    assert.deepStrictEqual(pressed, want);
+  }
+  for (const labels of [['Continue'], ['Turn on'], ['Allow'], ['Delete', 'OK'], ['Send'], ['Unblock'], ['Accept', 'Delete']]) {
+    const { d, pressed } = question(labels);
+    await assert.rejects(load2(d).focusComposer(), /dialog "A question", buttons: /);
+    assert.deepStrictEqual(pressed, [], labels + ' is never pressed');
+  }
+  // a prompt over a chat that moved to end-to-end encryption: dismiss it, then open the secure chat.
+  // The same lone button outside Facebook's secured-chat component (Unblock, Accept) is left alone.
+  for (const [label, secured] of [['Continue', true], ['Unblock', false], ['Accept', false]]) {
+    const { d, pressed } = question(['Not now']);
+    const F2 = load2(d);
+    const Secured = () => {}, old = global.require, oldElement = global.Element;
+    let composer = null;
+    global.Element = class {};
+    const go = Object.assign(new global.Element(), button(label, pressed, () => {}), { matches: () => true });
+    const root = { __reactContainer$x: { type: null, child: { type: secured ? Secured : () => {}, child: { stateNode: go } } } };
+    const all = global.document.querySelectorAll;
+    global.require = () => ({ modulesMap: { 'MWDefaultE2eeThreadBlockedComposer.react': { defaultExport: Secured } } });
+    global.document.querySelectorAll = sel => (sel === '[id^=mount_]' ? [root] : all(sel));
+    global.document.querySelector = sel => (sel === '[role=textbox][contenteditable=true]' ? composer : null);
+    F2.historyShown = async () => true;
+    F2.press = b => { pressed.push(b.innerText); composer = { focus() { global.document.activeElement = composer; } }; };
+    try {
+      assert.strictEqual(await F2.focusComposer(), secured);
+      assert.deepStrictEqual(pressed, secured ? ['Not now', 'Continue'] : ['Not now']);
+    } finally { global.require = old; global.Element = oldElement; }
+  }
+  console.log('js composer dialog clearing ok');
+
   // profile -> verified thread: a settings menu whose links load late is already open and must not be
   // pressed again (that closes it); a Message press made before hydration is ignored and repeated
   const pt = fs.readFileSync(path.join(__dirname, '../js/profile-thread.js'), 'utf8');
