@@ -799,6 +799,52 @@ console.log('js removed-newest ok');
   console.log('js search kinds ok');
 })();
 
+// feed step: a share's text is the sharer's words (from the store when it has them) and then the original
+// post's; its collapsed original is expanded, and a card reused for another original is read again
+(async () => {
+  const LONG = 'Sharer comment that is long enough to match its stored post';
+  const tag = (o, attrs = {}) => ({ closest: () => null, compareDocumentPosition: () => 4, querySelector: () => null, querySelectorAll: () => [], getAttribute: n => attrs[n] ?? null, ...o });
+  const block = (text, full) => {
+    const m = tag({ text });
+    const button = { innerText: 'See more', press() { m.text = full; m.open = true } };
+    m.querySelectorAll = () => (full && !m.open ? [button] : []);
+    m.button = button;
+    return m;
+  };
+  const make = (blocks, store) => {
+    const name = tag({ innerText: 'Brandon', querySelector: () => link });
+    const link = tag({ innerText: 'Brandon', href: 'https://www.facebook.com/brandon' }, { href: 'https://www.facebook.com/brandon' });
+    const time = tag({ innerText: '2h', href: 'https://www.facebook.com/brandon/posts/999', focus() {}, blur() {}, scrollIntoView() {} }, { href: 'https://www.facebook.com/brandon/posts/999' });
+    const card = tag({
+      querySelector: s => (s.includes('profile_name') ? name : s.includes('story_message') ? blocks[0] || null : null),
+      querySelectorAll: s => (s === 'a[href]' ? [link, time] : s.includes('story_message') ? blocks : s === '[data-ad-rendering-role=profile_name]' ? [name] : []),
+    });
+    const records = {
+      UzpfSshare: { __typename: 'Story', message: { __ref: 'text' }, actors: { __refs: ['actor'] }, url: 'https://www.facebook.com/brandon/posts/999' },
+      text: { text: LONG }, actor: { id: '1', url: 'https://www.facebook.com/brandon' },
+    };
+    const source = { getRecordIDs: () => Object.keys(records), get: id => records[id] };
+    const window = { __fb: { ...F, postCards: () => [card], postText: m => m?.text || '', vtext: () => ['Brandon', '2h'], num: () => '0', visible: m => !m.hidden, press: b => b.press() } };
+    if (store) window.require = () => ({ getStore: () => ({ getSource: () => source }) });
+    const document = { createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [], querySelector: () => null, getElementById: () => null };
+    require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../js/feed.js'), 'utf8'), { window, document, URL, location: { href: 'https://www.facebook.com/' }, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, NodeFilter: { SHOW_TEXT: 4 } });
+    return window.__fbFeed;
+  };
+  const own = block(LONG.slice(0, 30) + 'See more', 'pressed'), original = block('Original…', 'Original post in full');
+  const blocks = [own, original];
+  let feed = make(blocks, true);
+  assert.strictEqual((await feed.step())[0].text, LONG + '.\n\nOriginal post in full');
+  assert.ok(!own.open, 'the store already has the sharer\'s text');
+  assert.strictEqual((await feed.step()).length, 0, 'read once');
+  blocks[1] = block('Another original');
+  assert.strictEqual((await feed.step())[0].text, LONG + '.\n\nAnother original');
+  feed = make([block('Look…', 'Look at this!'), block('Original')], false);
+  assert.strictEqual((await feed.step())[0].text, 'Look at this!\n\nOriginal');
+  feed = make([block('Only text'), Object.assign(block('Hidden'), { hidden: true })], false);
+  assert.strictEqual((await feed.step())[0].text, 'Only text');
+  console.log('js feed shared original text ok');
+})().catch(e => { console.error(e); process.exit(1); });
+
 // own message by layout: a long bubble wraps to its full width and starts left of 20% of the row
 (() => {
   const vm = require('vm');
