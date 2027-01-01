@@ -1,0 +1,29 @@
+# GitHub gives up on a job when no runner picks it up within 15 minutes, which happens to macOS jobs.
+# Such a job never ran a step: start it again. A job that ran and failed, or that a newer push cancelled
+# while it was queued, is left alone.
+name: retry jobs without a runner
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+permissions:
+  actions: write
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: repos/${{ github.repository }}/actions
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - run: |
+          jobs=$(gh api --paginate "$REPO/runs/$RUN_ID/jobs" --jq '.jobs[]')
+          lost=$(jq -s '[.[] | select(.conclusion == "cancelled" and (.runner_id // 0) == 0 and (.completed_at | fromdate) - (.created_at | fromdate) > 840)] | length' <<< "$jobs")
+          failed=$(jq -s '[.[] | select(.conclusion == "failure")] | length' <<< "$jobs")
+          echo "jobs without a runner: $lost, failed jobs: $failed"
+          # a newer push has its own run, which a restart of this one would cancel
+          newest=$(gh api --method GET "$REPO/workflows/$WORKFLOW_ID/runs" -f branch="$BRANCH" -F per_page=1 --jq '.workflow_runs[0].id')
+          if [ "$lost" -gt 0 ] && [ "$failed" -eq 0 ] && [ "$newest" = "$RUN_ID" ]; then gh api --method POST "$REPO/runs/$RUN_ID/rerun-failed-jobs"; fi

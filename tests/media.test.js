@@ -8,21 +8,38 @@ const edge=(id,media)=>({node:{id,attachments:[{media}]}});
 const bucket={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[
  edge('one',{__typename:'Photo',image:{uri:'https://a.fbcdn.net/one.jpg'}}),
  edge('two',{__typename:'Video',playable_url:'https://a.fbcdn.net/two.mp4'})
-],page_info:{has_next_page:false}}};
+]}};
 let scripts=[{textContent:JSON.stringify({data:{bucket}})}];
 global.document={querySelectorAll:()=>scripts};
 (async()=>{
- assert.deepEqual(await story('one','owner',0),{items:[{story:1,part:1,kind:'Photo',url:'https://a.fbcdn.net/one.jpg'},{story:2,part:1,kind:'Video',url:'https://a.fbcdn.net/two.mp4'}],missing:[],more:false});
+ assert.deepEqual(await story('one','owner',0),{items:[{story:1,part:1,kind:'Photo',url:'https://a.fbcdn.net/one.jpg'},{story:2,part:1,kind:'Video',url:'https://a.fbcdn.net/two.mp4'}]});
+ // every video: the HD file when Facebook lists one, whichever copy of the story has it
+ const clip=(id,...files)=>({__typename:'Video',id,playable_url:'https://a.fbcdn.net/'+id+'-sd.mp4',videoDeliveryResponseFragment:{videoDeliveryResponseResult:{progressive_urls:files.map(([quality,progressive_url])=>({progressive_url,metadata:{quality}}))}}});
+ const reel=(...media)=>({textContent:JSON.stringify({data:{reel:{id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:media.map((m,i)=>edge('v'+i,m))}}}})});
+ const sharp=clip('a',['SD','https://a.fbcdn.net/a-sd.mp4'],['HD','https://a.fbcdn.net/a-hd.mp4']),plain={__typename:'Video',id:'a',playable_url:'https://a.fbcdn.net/a-sd.mp4'};
+ const urls=async()=>(await story('v0','owner',0,false,'42')).items.map(x=>x.url);
+ scripts=[reel(sharp,clip('b',['SD','https://a.fbcdn.net/b-sd.mp4'],['HD',null]),clip('c'))];
+ assert.deepEqual(await urls(),['https://a.fbcdn.net/a-hd.mp4','https://a.fbcdn.net/b-sd.mp4','https://a.fbcdn.net/c-sd.mp4']);
+ for(const copies of [[sharp,plain],[plain,sharp],[{...sharp,playable_url:null},plain]]){scripts=copies.map(m=>reel(m));assert.deepEqual(await urls(),['https://a.fbcdn.net/a-hd.mp4'])}
+ // the manifest wins: its sharpest MP4 picture and its best sound, from the copy that has it
+ const track=(type,url,rate,size='')=>'<Representation id="1" bandwidth="'+rate+'" mimeType="'+type+'"'+size+' FBQualityLabel="x"><BaseURL>'+url+'</BaseURL></Representation>';
+ const full=(...tracks)=>{const m=clip('a',['SD','https://a.fbcdn.net/a-sd.mp4'],['HD','https://a.fbcdn.net/a-hd.mp4']);m.videoDeliveryResponseFragment.videoDeliveryResponseResult.dash_manifests=[{manifest_xml:'<MPD><Period><AdaptationSet>'+tracks.join('')+'</AdaptationSet></Period></MPD>'}];return m};
+ const picture=[track('video/mp4','https://a.fbcdn.net/360.mp4',900,' width="360" height="640"'),track('video/mp4','https://a.fbcdn.net/1080.mp4?a=1&amp;b=2',500,' width="1080" height="1920"'),track('video/mp4','https://a.fbcdn.net/1080-low.mp4',400,' width="1080" height="1920"'),track('video/webm','https://a.fbcdn.net/4k.webm',999,' width="2160" height="3840"')];
+ const sound=[track('audio/mp4','https://a.fbcdn.net/low.mp4',48),track('audio/mp4','https://a.fbcdn.net/high.mp4',72)];
+ const item=best=>[{story:1,part:1,kind:'Video',url:'https://a.fbcdn.net/a-hd.mp4',...(best&&{best})}],top='https://a.fbcdn.net/1080.mp4?a=1&b=2';
+ for(const [copies,best] of [[[full(...picture,...sound)],[top,'https://a.fbcdn.net/high.mp4']],[[full(...picture)],[top]],[[full(...sound)]],[[sharp,full(...picture,...sound)],[top,'https://a.fbcdn.net/high.mp4']]]){
+  scripts=copies.map(m=>reel(m));assert.deepEqual((await story('v0','owner',0,false,'42')).items,item(best));
+ }
  const filler=Array.from({length:100001},()=>({}));
  scripts=[{textContent:JSON.stringify({data:{bucket},filler})}];assert.deepEqual(await story('one','owner',0,false,'42'),{error:'story metadata incomplete'});
  scripts=[{textContent:JSON.stringify({data:{bucket},padding:'x'.repeat(8*1024*1024)})}];assert.deepEqual(await story('one','owner',0,false,'42'),{error:'story metadata incomplete'});
- const shorter={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[bucket.unified_stories_with_notes.edges[0]],page_info:{has_next_page:false}}};
+ const shorter={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[bucket.unified_stories_with_notes.edges[0]]}};
  scripts=[{textContent:JSON.stringify({data:{shorter}})},{textContent:JSON.stringify({data:{bucket}})}];
- const combined=await story('one','owner',0);assert.equal(combined.items.length,2);assert.equal(combined.more,true);
- const partialStory={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[{node:{id:'one',attachments:[]}}],page_info:{has_next_page:false}}};
+ const combined=await story('one','owner',0);assert.equal(combined.items.length,2);
+ const partialStory={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[{node:{id:'one',attachments:[]}}]}};
  scripts=[{textContent:JSON.stringify({data:{partialStory}})},{textContent:JSON.stringify({data:{shorter}})}];
  assert.equal((await story('one','owner',0,false,'42')).items[0].url,'https://a.fbcdn.net/one.jpg');
- const disjoint={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[bucket.unified_stories_with_notes.edges[1]],page_info:{has_next_page:false}}};
+ const disjoint={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[bucket.unified_stories_with_notes.edges[1]]}};
  scripts=[{textContent:JSON.stringify({data:{shorter}})},{textContent:JSON.stringify({data:{disjoint}})}];
  assert.deepEqual(await story('one','owner',0,false,'42'),{error:'conflicting story data'});
  const ownerless={id:'42',unified_stories_with_notes:disjoint.unified_stories_with_notes};
@@ -30,41 +47,34 @@ global.document={querySelectorAll:()=>scripts};
  assert.deepEqual(await story('one','owner',0,false,'42'),{error:'conflicting story data'});
  scripts=[{textContent:JSON.stringify({data:{shorter}})}];window.__fb.waitFor=async fn=>{assert.equal(fn(),null);scripts.push({textContent:JSON.stringify({data:{disjoint}})});return fn()};
  assert.deepEqual(await story('two','owner',0,false,'42'),{error:'conflicting story data'});window.__fb.waitFor=async fn=>fn();
- const different={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[edge('one',{__typename:'Video',playable_url:'https://a.fbcdn.net/one.mp4'})],page_info:{has_next_page:false}}};
+ const different={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[edge('one',{__typename:'Video',playable_url:'https://a.fbcdn.net/one.mp4'})]}};
  scripts=[{textContent:JSON.stringify({data:{shorter}})},{textContent:JSON.stringify({data:{different}})}];
  assert.deepEqual(await story('one','owner',1,false,'42'),{error:'conflicting story media'});
  const signedA={...shorter,unified_stories_with_notes:{...shorter.unified_stories_with_notes,edges:[edge('one',{__typename:'Photo',image:{uri:'https://a.fbcdn.net/one.jpg?sig=a'}})]}};
  const signedB={...shorter,unified_stories_with_notes:{...shorter.unified_stories_with_notes,edges:[edge('one',{__typename:'Photo',image:{uri:'https://a.fbcdn.net/one.jpg?sig=b'}})]}};
  scripts=[{textContent:JSON.stringify({data:{signedA}})},{textContent:JSON.stringify({data:{signedB}})}];assert.equal((await story('one','owner',1,false,'42')).items.length,1);
- const unhydrated={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[edge('one',{__typename:'Photo',id:'other',image:{}})],page_info:{has_next_page:false}}};
- const identified={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[edge('one',{__typename:'Photo',id:'original',image:{uri:'https://a.fbcdn.net/one.jpg'}})],page_info:{has_next_page:false}}};
+ const unhydrated={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[edge('one',{__typename:'Photo',id:'other',image:{}})]}};
+ const identified={id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges:[edge('one',{__typename:'Photo',id:'original',image:{uri:'https://a.fbcdn.net/one.jpg'}})]}};
  scripts=[{textContent:JSON.stringify({data:{identified}})},{textContent:JSON.stringify({data:{unhydrated}})}];
  assert.deepEqual(await story('one','owner',1,false,'42'),{error:'conflicting story media'});
  scripts=[{textContent:JSON.stringify({data:{wrong:{...shorter,id:'999'}}})}];
  assert.deepEqual(await story('one','owner',1,true,'42'),{error:'story bucket mismatch'});
  const once=edge('two',{__typename:'Photo',id:'a',image:{uri:'https://a.fbcdn.net/a.jpg'}}),twice=JSON.parse(JSON.stringify(once));twice.node.attachments.push({media:{__typename:'Photo',id:'b',image:{uri:'https://a.fbcdn.net/b.jpg'}}});
- const prior=edges=>({id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges,page_info:{has_next_page:false}}});
+ const prior=edges=>({id:'42',owner:{id:'owner'},unified_stories_with_notes:{edges}});
  scripts=[{textContent:JSON.stringify({data:{prior:prior([once])}})},{textContent:JSON.stringify({data:{prior:prior([twice])}})}];
  window.__fb.waitFor=async fn=>{assert.equal(fn(),null);scripts.push({textContent:JSON.stringify({data:{prior:prior([twice,shorter.unified_stories_with_notes.edges[0]])}})});return fn()};
  assert.deepEqual(await story('one','owner',1,false,'42'),{error:'conflicting story media'});window.__fb.waitFor=async fn=>fn();
  const stale=edge('two',{__typename:'Photo',id:'old',image:{uri:'https://a.fbcdn.net/old.jpg'}}),incomplete={node:{id:'two',attachments:[null,{media:{__typename:'Photo',id:'new',image:{uri:'https://a.fbcdn.net/new.jpg'}}}]}};
  scripts=[{textContent:JSON.stringify({data:{prior:prior([stale])}})},{textContent:JSON.stringify({data:{prior:prior([incomplete])}})}];
  window.__fb.waitFor=async fn=>{assert.equal(fn(),null);scripts.shift();scripts.push({textContent:JSON.stringify({data:{prior:prior([incomplete,shorter.unified_stories_with_notes.edges[0]])}})});return fn()};
- const remaining=await story('one','owner',1,false,'42');assert.deepEqual(remaining.missing,[1]);assert.deepEqual(remaining.items.map(x=>x.url),['https://a.fbcdn.net/new.jpg']);window.__fb.waitFor=async fn=>fn();
+ const remaining=await story('one','owner',1,false,'42');assert.deepEqual(remaining.items.map(x=>x.url),['https://a.fbcdn.net/new.jpg']);window.__fb.waitFor=async fn=>fn();
  scripts=[{textContent:JSON.stringify({data:{bucket}})}];
  assert.deepEqual((await story('two','owner',1)).items.map(x=>x.story),[1]);
  assert.equal((await story('two',null,1,true)).items[0].url,'https://a.fbcdn.net/two.mp4');
  assert.deepEqual(await story('one','other',0),{error:'story owner mismatch'});
- delete bucket.unified_stories_with_notes.page_info;scripts=[{textContent:JSON.stringify({data:{bucket}})}];
- assert.equal((await story('one','owner',0)).more,true);
- assert.equal((await story('one','owner',1)).more,false);
- bucket.unified_stories_with_notes.count=2;scripts=[{textContent:JSON.stringify({data:{bucket}})}];
- assert.equal((await story('one','owner',0)).more,false);delete bucket.unified_stories_with_notes.count;
- bucket.unified_stories_with_notes.page_info={has_next_page:true};scripts=[{textContent:JSON.stringify({data:{bucket}})}];
- assert.equal((await story('one','owner',10)).more,true);assert.equal((await story('one','owner',1)).more,false);
  assert.equal(await story('wrong','owner',0),null);
  bucket.unified_stories_with_notes.edges.unshift(null);scripts=[{textContent:JSON.stringify({data:{bucket}})}];
- assert.deepEqual((await story('one','owner',0)).missing,[1]);
+ assert.deepEqual((await story('one','owner',0)).items.map(x=>x.story),[2,3]);
  const delayed={textContent:'{"unified_stories_with_notes":'};scripts=[delayed];
  window.__fb.waitFor=async fn=>{assert.equal(fn(),null);delayed.textContent=JSON.stringify({data:{bucket}});return fn()};
  assert.equal((await story('one','owner',0)).items[0].url,'https://a.fbcdn.net/one.jpg');

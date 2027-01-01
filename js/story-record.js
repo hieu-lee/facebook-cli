@@ -37,6 +37,7 @@ async (seconds, offset) => {
       children.length !== sources.length || sources.some(([s, src, type, media], i) => children[i] !== s || s.src !== src || s.type !== type || s.media !== media);
   };
   const checkSource = () => { if (!video.isConnected || changed()) throw Error('video capture became unavailable'); if (!source) source = video.currentSrc; };
+  let seeked = false;
   if (offset !== null) {
     if (!Number.isFinite(video.duration) || offset >= video.duration) throw Error('video cannot seek to that offset');
     if (Math.abs(video.currentTime - offset) > 0.01) {
@@ -48,11 +49,18 @@ async (seconds, offset) => {
         try { video.currentTime = offset; } catch (error) { cleanup(); reject(error); }
       });
       checkSource();
+      seeked = true;
     }
   }
   let playTimer;
   try { await Promise.race([video.play(), new Promise((_, reject) => { playTimer = setTimeout(() => reject(Error('video playback timed out')), 5000); })]); }
   finally { clearTimeout(playTimer); }
+  // `seeked` can fire before the new frame is drawn: capturing at once would record the old position first
+  if (seeked) await new Promise(resolve => {
+    const timer = setTimeout(resolve, 1000);
+    const frame = (now, {mediaTime}) => { if (mediaTime < offset - 0.1 || mediaTime > offset + 1) video.requestVideoFrameCallback(frame); else { clearTimeout(timer); resolve(); } };
+    video.requestVideoFrameCallback(frame);
+  });
   checkSource();
   const stream = video.captureStream();
   const mimeType = ['video/webm;codecs=vp8,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));

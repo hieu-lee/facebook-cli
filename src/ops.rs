@@ -84,6 +84,13 @@ impl Args {
             .find(|(x, _)| x == k)
             .map(|(_, v)| v.as_str())
     }
+    /// An option that picks something by its text: blank would match everything.
+    pub fn text(&self, k: &str) -> Res<Option<&str>> {
+        match self.opt(k) {
+            Some(v) if v.trim().is_empty() => Err(format!("--{k} needs text")),
+            v => Ok(v),
+        }
+    }
     pub fn opts_all(&self, k: &str) -> Vec<&str> {
         self.opts
             .iter()
@@ -621,6 +628,7 @@ pub fn is_post_path(p: &str) -> bool {
             .is_some_and(|i| i + 1 < segs.len())
     };
     after("posts")
+        || after("permalink")
         || after("videos")
         || after("reel")
         || segs.iter().any(|s| s.starts_with("pfbid") && s.len() > 5)
@@ -716,6 +724,7 @@ mod tests {
         for ok in [
             "/page/posts/pfbid0X",
             "/groups/1/posts/2",
+            "/groups/1/permalink/2/",
             "/photo/?fbid=1&set=a.2",
             "/reel/123/",
             "/permalink.php?story_fbid=1&id=2",

@@ -235,10 +235,7 @@ pub async fn run(d: &Daemon, args: &[String], cwd: &str, out: &Out) -> Res<()> {
     }
     let browser = d.browser(out).await?;
     if let Action::Key(_, code, _, modifiers) = &action {
-        let mac = crate::browser::UA
-            .get()
-            .is_some_and(|ua| ua.contains("Macintosh"));
-        crate::keys::commands(mac, code, *modifiers)?;
+        crate::keys::commands(crate::browser::on_mac(), code, *modifiers)?;
     }
     let _account = d.account.read().await;
     let slot = {
