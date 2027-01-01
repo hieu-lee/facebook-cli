@@ -62,7 +62,7 @@ Cookies stay on your machine, in that profile, exactly like a browser session. A
 
 ## Commands
 
-Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a URL or a ref. `<chat>` is a Messenger nickname, exact Facebook friend name, chat/profile ref, thread id, `@handle` or profile/thread URL. Messenger nicknames can differ from Facebook names. If no chat name matches, an exact, unique friend name from a completed friend-list scan is used. Profile targets follow Facebook's own verified Open in Messenger link: encrypted thread IDs are not Facebook user IDs. Duplicate names or incomplete scans fail closed; use the profile ref or `@handle` to disambiguate. Existing chat-name matches take precedence; partial chat names still need a ref or `--fuzzy` for `send`/`unsend`. `<post>` is a ref, a `/path` or a URL.
+Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a URL or a ref. `<chat>` is a Messenger nickname, exact Facebook friend name, chat/profile ref, thread id, `@handle` or profile/thread URL. Messenger nicknames can differ from Facebook names. If no chat name matches, an exact, unique friend name from a completed friend-list scan is used. Profile targets follow Facebook's own verified Open in Messenger link: encrypted thread IDs are not Facebook user IDs. A chat name counts as unique once the 100 most recent chats, or all of them, were read. Duplicate names and scans that stop short fail closed; use the profile ref or `@handle` to disambiguate. Existing chat-name matches take precedence; partial chat names still need a ref or `--fuzzy` for `send`/`unsend`. `<post>` is a ref, a `/path` or a URL.
 
 | Read | |
 |---|---|
@@ -77,6 +77,8 @@ Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a U
 | `stories <who> [--out dir] [-n N]` | download visible stories in a protected session |
 | `photos <who> [--out dir] [-n 10 \| --all]` | download visible profile photos in a protected session |
 | `notifs [-n]` | time, unread flag, text, ref |
+| `requests [-n 20]`, `birthdays` | friend requests waiting for you, and birthdays of today and the next days: name, ref, details |
+| `saved [-n 10]` | your saved things: ref (or URL outside Facebook), title, kind |
 
 | Messenger | |
 |---|---|
@@ -88,14 +90,17 @@ Run `fb help` for the exact list. `<who>` is `me`, a name, `@vanity`, an id, a U
 
 | Act | |
 |---|---|
-| `post <text> [--img file]... [--video file]... [--to public\|friends\|me]` | verified `posted<TAB>ref<TAB>path` receipt; directly usable by `view`/`delete` |
-| `comment <post> <text>` | |
-| `react <post> [like\|love\|care\|haha\|wow\|sad\|angry\|none]` | idempotent |
-| `delete <post>` | your own posts |
+| `post <text> [--img file]... [--video file]... [--to public\|friends\|me \| --group <group>]` | `--group` posts in a group; verified `posted<TAB>ref<TAB>path` receipt; directly usable by `view`/`delete`; `pending<TAB>ref<TAB>path` or `pending` means Facebook accepted it and is still publishing it or holds it for a group admin, so do not retry |
+| `post [<text>] --share <post> [--to ...]` | shares a post on your feed, with text only; same receipt |
+| `comment <post> <text> [--reply <text>]` | `--reply` answers the one comment that contains that text |
+| `react <post> [like\|love\|care\|haha\|wow\|sad\|angry\|none] [--comment <text>]` | idempotent; `--comment` reacts to the one comment that contains that text |
+| `edit <post> <new text>`, `delete <post>` | your own posts |
+| `save <post>`, `unsave <post>` | idempotent; `--dry` only checks |
 | `group-join <group>` | idempotent; reports joined or requested; membership questions come back as `questions<TAB>n` then `q<TAB>text` lines |
 | `group-apply <group> <answer>...` | join by answering the membership questions in displayed order; a choice question takes the option text |
 | `group-leave <group>` | idempotent; a pending request is left alone |
 | `friend-add <ref\|url\|@handle\|id>` | idempotent; reports existing friends or a pending request; plain names are refused (search first, use the ref) |
+| `friend-accept`, `friend-decline`, `unfriend`, `follow`, `unfollow` `<ref\|url\|@handle\|id>` | idempotent (`friend-decline` reports when there is no request); `--dry` only checks that it is possible; plain names are refused |
 
 | Other | |
 |---|---|
@@ -151,13 +156,15 @@ then use a ref, profile URL, ID, `me`, or `@handle` for media commands. `-n` lim
 available cards, and photos default to ten. A specific story URL starts at that card.
 `photos --all` follows the account's
 visible collection, up to 1,000 photos; incomplete pagination is an error.
-Stories also report incomplete if Facebook does not provide evidence that all
-cards were loaded; any downloaded files remain available. Facebook may not expose every photo. For large
-collections, increase `FB_TIMEOUT` before starting the daemon if needed.
+Facebook may not expose every photo. For large collections, increase `FB_TIMEOUT`
+before starting the daemon if needed.
 
 Media output is `d<TAB>directory`, followed by numbered filenames as files finish,
 potentially out of order. Join each filename to the directory. Existing files are never
-overwritten; the output filesystem must support hard links. A failed command may leave completed files. Original media can omit
+overwritten; the output filesystem must support hard links. A failed command may leave completed files. Story videos are
+saved in the best quality Facebook has: picture and sound come as separate files and are joined without
+re-encoding. If that fails, the ready-made version is saved and a note on stderr says so. The
+sharpest picture can be VP9 or AV1, which browsers and VLC play but QuickTime may not. Original media can omit
 Facebook overlays or separately played music.
 
 ```sh
@@ -252,8 +259,10 @@ scripts/smoke.sh            # live read-only check against your logged-in profil
 
 The E2E harness intercepts requests in a disposable Chrome profile with fake cookies.
 It covers PIN dismissal, post extraction/receipts/audience/delete, ambiguous publish,
-and named-page input/isolation/stale refs. Evidence is saved in `target/e2e`
-(`report.json` and a screenshot); set `E2E_OUTPUT`, `CHROME`, or `FB` to override paths.
+and named-page input/isolation/stale refs. The checks run in parallel processes (`E2E_SHARDS`,
+default 4), each saving its evidence in `target/e2e/shard-N` (`report.json` and
+screenshots); set `E2E_OUTPUT`, `CHROME`, or `FB` to override paths. `E2E_ONLY=<part of a name>`
+with `node tests/e2e.mjs` runs single checks.
 For a real-account mutation check, explicitly run
 `scripts/live-acceptance.sh --live-post [fb-binary]`: it creates one unique Only-me
 post, verifies the receipt/body/audience, and trashes it (including cleanup on failure).

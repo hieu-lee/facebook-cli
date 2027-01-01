@@ -1,10 +1,27 @@
 async (storyId,ownerId,limit,startAtTarget=false,bucketId=null) => {
  const seen=new WeakMap();
  const url=m=>m?.__typename==='Video'?m.playable_url:m?.__typename==='Photo'?m.image?.uri:null;
+ const list=x=>Array.isArray(x)?x:[];
+ // playable_url is a 360p file. The delivery data also has a ready-made HD file, and a manifest of
+ // every quality with picture and sound in separate files; the best of each is first choice.
+ const delivery=m=>m?.__typename==='Video'?m.videoDeliveryResponseFragment?.videoDeliveryResponseResult:null;
+ const file=m=>list(delivery(m)?.progressive_urls).find(p=>p?.metadata?.quality==='HD'&&p.progressive_url)?.progressive_url||url(m);
+ const best=m=>{
+  const xml=list(delivery(m)?.dash_manifests).find(x=>x?.manifest_xml)?.manifest_xml,top={};
+  for(const r of String(xml||'').split('<Representation ').slice(1)){
+   const number=k=>Number(new RegExp(' '+k+'="(\\d+)"').exec(r)?.[1]||0);
+   const type=/ mimeType="(video|audio)\/mp4"/.exec(r)?.[1],link=/<BaseURL>([^<]+)/.exec(r)?.[1];
+   if(!type||!link)continue;
+   const x={url:link.replace(/&amp;/g,'&'),size:number('width')*number('height'),rate:number('bandwidth')},y=top[type];
+   if(!y||x.size>y.size||x.size===y.size&&x.rate>y.rate)top[type]=x;
+  }
+  return top.video?[top.video,top.audio].filter(Boolean).map(x=>x.url):[];
+ };
+ const rank=m=>!file(m)?.trim?.()?0:best(m).length?3:file(m)!==url(m)?2:1;
  const sameUrl=(a,b)=>{try{const x=new URL(a),y=new URL(b);return x.protocol===y.protocol&&x.host===y.host&&x.pathname===y.pathname}catch{return a===b}};
- const copy=o=>{const s=o.unified_stories_with_notes;return {unified_stories_with_notes:{count:s.count,page_info:s.page_info,edges:s.edges.map(e=>e?.node?{node:{id:e.node.id,attachments:Array.isArray(e.node.attachments)?e.node.attachments.slice():e.node.attachments}}:null)}}};
+ const copy=o=>{const s=o.unified_stories_with_notes;return {unified_stories_with_notes:{edges:s.edges.map(e=>e?.node?{node:{id:e.node.id,attachments:Array.isArray(e.node.attachments)?e.node.attachments.slice():e.node.attachments}}:null)}}};
  return await window.__fb.waitFor(()=>{
-  let candidate=null,conflict=false,foundStory=false,knownOwner=ownerId||null;const mediaConflicts=new Set();
+  let candidate=null,foundStory=false,knownOwner=ownerId||null;const mediaConflicts=new Set();
   for(const script of document.querySelectorAll('script[type="application/json"]')){
    const text=script.textContent;if(!text.includes('unified_stories_with_notes'))continue;if(text.length>8*1024*1024)return {error:'story metadata incomplete'};
    let cached=seen.get(script);
@@ -21,14 +38,13 @@ async (storyId,ownerId,limit,startAtTarget=false,bucketId=null) => {
     cached={text,fragments};seen.set(script,cached);
    }
    for(const {o,contains} of cached.fragments){
-    const stories=o.unified_stories_with_notes,edges=stories.edges,owner=o.owner?.id;
+    const edges=o.unified_stories_with_notes.edges,owner=o.owner?.id;
     if(owner&&knownOwner&&owner!==knownOwner)return {error:ownerId?'story owner mismatch':'conflicting story data'};
     if(owner)knownOwner=owner;
     if(contains){if(bucketId&&String(o.id)!==bucketId)return {error:'story bucket mismatch'};foundStory=true}
     if(!candidate){candidate=copy(o);continue}
-    const previous=candidate.unified_stories_with_notes,old=previous.edges;
+    const old=candidate.unified_stories_with_notes.edges;
     for(let i=0;i<Math.min(old.length,edges.length);i++)if(old[i]?.node?.id!==edges[i]?.node?.id)return {error:'conflicting story data'};
-    if(old.length!==edges.length||typeof previous.page_info?.has_next_page==='boolean'&&typeof stories.page_info?.has_next_page==='boolean'&&previous.page_info.has_next_page!==stories.page_info.has_next_page||typeof previous.count==='number'&&typeof stories.count==='number'&&previous.count!==stories.count)conflict=true;
     const longer=edges.length>old.length,selected=longer?copy(o):candidate,other=longer?candidate:o;
     const chosen=selected.unified_stories_with_notes.edges,donor=other.unified_stories_with_notes.edges;
     for(let i=0;i<Math.min(chosen.length,donor.length);i++){
@@ -39,30 +55,27 @@ async (storyId,ownerId,limit,startAtTarget=false,bucketId=null) => {
      for(let j=0;j<Math.min(a.length,b.length);j++){
       const x=a[j]?.media,y=b[j]?.media,ux=url(x),uy=url(y);
       if(x&&y&&(x.__typename&&y.__typename&&x.__typename!==y.__typename||x.id&&y.id&&x.id!==y.id||ux&&uy&&(!x.id||!y.id)&&!sameUrl(ux,uy)))mediaConflicts.add(node.id);
-      if((typeof ux!=='string'||!ux.trim())&&typeof uy==='string'&&uy.trim())a[j]=b[j];
+      if(rank(y)>rank(x))a[j]=b[j];
      }
     }
     candidate=selected;
    }
   }
   if(candidate&&foundStory){
-   const stories=candidate.unified_stories_with_notes,edges=stories.edges;
+   const edges=candidate.unified_stories_with_notes.edges;
    const selected=startAtTarget?edges.slice(edges.findIndex(e=>e?.node?.id===storyId)):edges;
-   const chosen=limit?selected.slice(0,limit):selected,items=[],missing=[];
+   const chosen=limit?selected.slice(0,limit):selected,items=[];
    if(chosen.some(e=>mediaConflicts.has(e?.node?.id)))return {error:'conflicting story media'};
    chosen.forEach((e,i)=>{
     const attachments=e?.node?.attachments;
-    if(!Array.isArray(attachments)||!attachments.length){missing.push(i+1);return}
+    if(!Array.isArray(attachments))return;
     attachments.forEach((a,j)=>{
-     const m=a?.media,kind=m?.__typename,media=url(m);
-     if(typeof media!=='string'||!media){missing.push(i+1);return}
-     items.push({story:i+1,part:j+1,kind,url:media});
+     const m=a?.media,kind=m?.__typename,media=file(m),parts=best(m);
+     if(typeof media!=='string'||!media)return;
+     items.push({story:i+1,part:j+1,kind,url:media,...(parts.length&&{best:parts})});
     });
    });
-   const hasNext=stories.page_info?.has_next_page,count=stories.count;
-   const validCount=Number.isSafeInteger(count)&&count>=0;
-   const complete=hasNext!==true&&(hasNext===false||validCount&&count===edges.length)&&(!validCount||count===edges.length);
-   return {items,missing,more:(!limit||selected.length<limit)&&(!complete||conflict)};
+   return {items};
   }
   return null;
  },10000,100);
