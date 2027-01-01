@@ -6,10 +6,16 @@ use crate::daemon::{Daemon, Out};
 /// and close the page that is still restoring the chat history.
 const UNLOCK_EXTRA_SECS: u64 = 300;
 
+/// A pending post may be polled for a minute after Post was pressed. Timing out there would
+/// report failure for a post Facebook already accepted.
+const POST_EXTRA_SECS: u64 = 60;
+
 fn command_limit(argv: &[String], base: u64) -> u64 {
     match argv.first().map(String::as_str) {
         // login waits for a human (Allow click, checkbox, 2FA): it has its own, longer limits
         Some("login") => 1200,
+        // (a shorter limit that was asked for stays short)
+        Some("post") => base.saturating_add(POST_EXTRA_SECS.min(base)),
         Some("unlock") => base.saturating_add(UNLOCK_EXTRA_SECS),
         Some("send" | "reply") => {
             // every attachment is uploaded and confirmed on its own (up to 120s each)
@@ -99,6 +105,15 @@ async fn run_inner(d: &Daemon, argv: &[String], _cwd: &str, out: &Out) -> Res<()
         "group-apply" => crate::act::group_apply(d, &argv[1..], out).await,
         "group-leave" => crate::act::group_leave(d, &argv[1..], out).await,
         "friend-add" => crate::act::friend_add(d, &argv[1..], out).await,
+        "friend-accept" | "friend-decline" | "unfriend" | "follow" | "unfollow" => {
+            crate::social::person(d, &argv[1..], out, cmd).await
+        }
+        "requests" => crate::social::requests(d, &argv[1..], out).await,
+        "birthdays" => crate::social::birthdays(d, &argv[1..], out).await,
+        "saved" => crate::social::saved(d, &argv[1..], out).await,
+        "save" => crate::social::save(d, &argv[1..], out, true).await,
+        "unsave" => crate::social::save(d, &argv[1..], out, false).await,
+        "edit" => crate::social::edit(d, &argv[1..], out).await,
         "unsend" => crate::messenger::unsend(d, &argv[1..], out).await,
         "msgreact" => crate::messenger::msgreact(d, &argv[1..], out).await,
         "reply" => crate::messenger::reply(d, &argv[1..], _cwd, out).await,

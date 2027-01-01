@@ -22,10 +22,16 @@ impl Chat {
     }
 }
 
-/// How many chats a name lookup scans.
-const RESOLVE_DEPTH: usize = 5000;
+/// Messenger with its chat list but no open chat: `/messages/t/` opens the last one, which tells its
+/// sender that a new message was seen.
+const CHAT_LIST: &str = "https://www.facebook.com/messages/new/";
+/// How many chats a name lookup scans. Messenger delivers about three a second, so a large inbox can
+/// not be read to its end: a name is taken as unique once this many recent chats, or all, were seen.
+const RESOLVE_DEPTH: usize = 100;
 /// How long a cached chat list may be used to resolve a chat name.
 const RESOLVE_TTL: Duration = Duration::from_secs(600);
+/// A name that is not in the cached list is looked up again, unless the list is this recent.
+const RESOLVE_FRESH: Duration = Duration::from_secs(20);
 
 fn flags(c: &Chat) -> String {
     let mut f = String::new();
@@ -107,7 +113,7 @@ async fn fetch_chats(b: &std::sync::Arc<Browser>, n: usize) -> Res<(Vec<Chat>, b
     let t = b.acquire_kind("messages").await?;
     let r = async {
         if t.kind != "messages" {
-            b.goto(&t, "https://www.facebook.com/messages/t/").await?;
+            b.goto(&t, CHAT_LIST).await?;
         }
         let v = b
             .eval(&t, &format!("window.__fb.chats({n}).then(JSON.stringify)"))
@@ -125,8 +131,6 @@ pub struct ChatCache {
     /// Facebook user id the list belongs to: a cache is only valid for the account that made it
     uid: String,
     at: Instant,
-    /// how many chats were requested when it was fetched
-    n: usize,
     /// the scan reached the true end of the chat list (see `fetch_chats`)
     complete: bool,
     list: Arc<Vec<Chat>>,
@@ -143,8 +147,7 @@ impl ChatCache {
             .unwrap_or_default();
         let mut lines = text.lines();
         let uid = lines.next()?.strip_prefix("#uid=")?.to_string();
-        let n = lines.next()?.strip_prefix("#n=")?.parse().ok()?;
-        // older cache files predate this header: absence means "not proven complete" (safe default)
+        // a file of an older version has other headers: it is read as no cache
         let complete = lines.next()?.strip_prefix("#complete=")? == "1";
         let list = lines
             .filter_map(|l| {
@@ -163,7 +166,6 @@ impl ChatCache {
         Some(ChatCache {
             uid,
             at: Instant::now().checked_sub(age).unwrap_or_else(Instant::now),
-            n,
             complete,
             list,
         })
@@ -171,8 +173,8 @@ impl ChatCache {
 
     fn save(&self, path: &std::path::Path) {
         let mut s = format!(
-            "#uid={}\n#n={}\n#complete={}\n",
-            self.uid, self.n, self.complete as u8
+            "#uid={}\n#complete={}\n",
+            self.uid, self.complete as u8
         );
         // a tab or newline inside a field would split the record
         let clean = |out: &mut String, x: &str| {
@@ -211,7 +213,8 @@ async fn chat_list(
     let usable = |c: &ChatCache, extra_fresh: bool| {
         c.uid == uid
             && (c.at.elapsed() <= max_age || (extra_fresh && c.at >= requested))
-            && (c.n >= n || c.complete)
+            // a scan that stopped short is worth another try
+            && (c.complete || c.list.len() >= n)
     };
     if let Some(c) = d.chat_cache.lock().await.as_ref()
         && usable(c, false)
@@ -235,7 +238,6 @@ async fn chat_list(
     let cache = ChatCache {
         uid,
         at: Instant::now(),
-        n,
         complete,
         list: list.clone(),
     };
@@ -278,9 +280,12 @@ pub async fn chats(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
     let want = if q.is_some() || only_unread {
         n.max(100)
     } else {
-        n.max(30)
+        n
     };
-    let (list, _complete) = chat_list(d, &b, want, Duration::ZERO).await?;
+    let (list, complete) = chat_list(d, &b, want, Duration::ZERO).await?;
+    if !complete && list.len() < want {
+        out.err("older chats did not load; encrypted ones need `fb unlock`\n");
+    }
     let mut shown = 0;
     for c in list.iter() {
         if only_unread && !c.unread {
@@ -395,7 +400,7 @@ async fn friend_thread(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> R
     let t = b.acquire().await?;
     let result = async {
         b.goto(&t, &format!("https://www.facebook.com/profile.php?id={uid}&sk=friends_all")).await?;
-        let value = b.eval(&t, "window.__fb.friends(5000).then(JSON.stringify)").await?;
+        let value = b.eval(&t, "window.__fb.friends(5000,40000).then(JSON.stringify)").await?;
         let value: Value = serde_json::from_str(value.as_str().unwrap_or("null")).map_err(|e| e.to_string())?;
         if value["complete"] != Value::Bool(true) {
             return Err("could not finish scanning your friend list; use a profile ref or @handle".into());
@@ -447,10 +452,9 @@ impl Resolved {
     }
 }
 
-/// Chats whose lowercased name is `q` (exact) or contains it. `trustworthy`: the scan proved it
-/// reached the true end of the list, so a unique exact match cannot be hiding a duplicate further
-/// down that was never seen (a capped scan proves nothing). Returns None when there is exactly one
-/// exact match but that could not be confirmed unique.
+/// Chats whose lowercased name is `q` (exact) or contains it. `trustworthy`: the scan went deep enough
+/// (see `RESOLVE_DEPTH`) for a single exact match to count as unique; a scan that stopped short proves
+/// nothing. Returns None when there is exactly one exact match but that could not be confirmed unique.
 fn find_chats(list: &[Chat], q: &str, trustworthy: bool) -> Option<(Vec<Chat>, bool)> {
     let (mut exact, mut partial) = (Vec::new(), Vec::new());
     for c in list {
@@ -506,22 +510,22 @@ pub async fn resolve(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> Res
     }
     let q = spec.to_lowercase();
     // the deep list: an exact name may sit below a partial match ("Alice Work" vs "Alice")
+    let enough = |list: &[Chat], complete: bool| complete || list.len() >= RESOLVE_DEPTH;
     let (list1, complete1) = chat_list(d, b, RESOLVE_DEPTH, RESOLVE_TTL).await?;
-    let mut complete = complete1;
-    let trustworthy1 = complete1;
-    let mut found = find_chats(&list1, &q, trustworthy1);
-    if matches!(&found, Some((hits, _)) if hits.is_empty()) || found.is_none() {
-        let (list2, complete2) = chat_list(d, b, RESOLVE_DEPTH, Duration::ZERO).await?;
-        complete = complete2;
-        let trustworthy2 = complete2;
-        found = find_chats(&list2, &q, trustworthy2);
+    let mut scanned = enough(&list1, complete1);
+    let mut found = find_chats(&list1, &q, scanned);
+    // not there: the cached list may be older than the chat
+    if scanned && matches!(&found, Some((hits, _)) if hits.is_empty()) {
+        let (list2, complete2) = chat_list(d, b, RESOLVE_DEPTH, RESOLVE_FRESH).await?;
+        scanned = enough(&list2, complete2);
+        found = find_chats(&list2, &q, scanned);
     }
     // never guess at uniqueness: fail closed instead of risking the wrong recipient
     let (hits, exact) = found.ok_or_else(|| {
-        format!("could not finish scanning your chat list to confirm '{spec}' is unique; try again, or use a ref/id")
+        format!("could not finish scanning your chat list to confirm '{spec}' is unique (locked history hides older chats: `fb unlock`); use its ref or id")
     })?;
     match hits.len() {
-        0 if !complete => Err(format!("could not finish scanning your chat list before resolving '{spec}'; use a profile ref or @handle")),
+        0 if !scanned => Err(format!("could not finish scanning your chat list before resolving '{spec}' (locked history hides older chats: `fb unlock`); use a profile ref or @handle")),
         0 => friend_thread(d, b, spec).await,
         1 => Ok(Resolved {
             path: hits[0].path.clone(),
@@ -540,17 +544,33 @@ pub async fn resolve(d: &Daemon, b: &std::sync::Arc<Browser>, spec: &str) -> Res
 }
 
 async fn open_thread(b: &std::sync::Arc<Browser>, t: &Tab, path: &str) -> Res<()> {
-    if t.kind == "messages"
-        && b.eval(t, &format!("window.__fb.spaOpen({})", json!(path)))
-            .await?
-            == Value::Bool(true)
-    {
+    let warm = t.kind == "messages";
+    // an error is Facebook answering an in-page switch with a full page load: the address is next
+    let switch = async |call: &str| {
+        b.eval(t, &format!("window.__fb.{call}({})", json!(path)))
+            .await
+            .unwrap_or(Value::Bool(false))
+    };
+    if path.contains("/e2ee/") {
+        // Messenger never decrypts an older encrypted chat that is opened by its address (seen live
+        // 2026-12-22), and a message sent there could not be confirmed: go through the chat list
+        let mut opened = json!("stuck");
+        if warm {
+            opened = switch("openFromList").await;
+        }
+        if opened == "stuck" {
+            b.goto(t, CHAT_LIST).await?;
+            opened = switch("openFromList").await;
+        }
+        if opened == Value::Bool(true) {
+            return Ok(());
+        }
+    } else if warm && switch("spaOpen").await == Value::Bool(true) {
         return Ok(());
     }
     b.goto(t, &format!("https://www.facebook.com{path}"))
         .await?;
-    let ok = b.eval(t, "window.__fb.threadReady()").await?;
-    if ok != Value::Bool(true) {
+    if b.eval(t, "window.__fb.threadReady()").await? != Value::Bool(true) {
         return Err("thread did not load (e2ee chat locked? run `fb unlock`)".into());
     }
     // never type into a conversation we did not ask for (numeric ids only: vanity urls redirect)
@@ -1040,6 +1060,10 @@ pub async fn unlock(d: &Daemon, args: &[String], out: &Out) -> Res<()> {
         }
     }
     .await;
+    if r.is_ok() {
+        // open Messenger pages still show the locked history
+        b.close_kind("messages").await;
+    }
     // the restore runs inside this page: keep a still-verifying one awake
     if r == Ok(true) {
         b.park_busy(t).await;
@@ -1358,18 +1382,17 @@ mod tests {
         let cache = ChatCache {
             uid: "9".into(),
             at: Instant::now(),
-            n: 5,
             complete: true,
             list: vec![c, chat("/messages/e2ee/t/2/", "Zed")].into(),
         };
         cache.save(&file);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "#uid=9\n#n=5\n#complete=1\n/messages/t/1/\tA B C\t1h\t1\t0\tx y\n/messages/e2ee/t/2/\tZed\t\t0\t0\t\n"
+            "#uid=9\n#complete=1\n/messages/t/1/\tA B C\t1h\t1\t0\tx y\n/messages/e2ee/t/2/\tZed\t\t0\t0\t\n"
         );
         let back = ChatCache::load(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
-        assert_eq!((back.uid.as_str(), back.n, back.complete), ("9", 5, true));
+        assert_eq!((back.uid.as_str(), back.complete), ("9", true));
         assert_eq!(back.list.len(), 2);
         assert_eq!(
             (back.list[0].name.as_str(), back.list[0].preview.as_str()),

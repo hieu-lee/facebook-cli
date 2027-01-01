@@ -14,7 +14,9 @@ const out=path.resolve(process.env.E2E_OUTPUT||path.join(root,'target/e2e'));
 await mkdir(out,{recursive:true});
 const temp=await mkdtemp(path.join(tmpdir(),'fb-e2e-'));
 const chrome=process.env.CHROME||({'darwin':'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','win32':'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'}[process.platform]||'google-chrome');
-const child=spawn(chrome,['--headless=new','--no-sandbox','--disable-gpu','--no-first-run','--remote-debugging-port=0','--user-data-dir='+path.join(temp,'chrome'),'about:blank'],{stdio:'ignore'});
+const child=spawn(chrome,['--headless=new','--no-sandbox','--disable-gpu','--no-first-run',
+ // as the CLI starts its own Chrome: background tabs must not be slowed down
+ '--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--remote-debugging-port=0','--user-data-dir='+path.join(temp,'chrome'),'about:blank'],{stdio:'ignore'});
 let socket,env,cancelHoverStarted=false,closed=false,storySeenRequests=0,photoQueryRequests=0,photoDetailRequests=0,mediaStallRequests=0;const report=[];let id=0;const pending=new Map(),detached=new Set(),targetSessions=new Map();
 class TargetClosed extends Error {}
 async function call(method,params={},sessionId){if(closed||detached.has(sessionId))throw new TargetClosed(method+' target closed');const n=++id;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(n);reject(Error(method+' timed out in '+(sessionId||'browser')))},15000);pending.set(n,{method,sessionId,resolve:v=>{clearTimeout(timer);resolve(v)},reject:e=>{clearTimeout(timer);reject(e)}});socket.send(JSON.stringify({id:n,method,params,sessionId}))})}
@@ -35,7 +37,7 @@ try{
  socket.onmessage=async ev=>{const m=JSON.parse(ev.data);if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(Error(m.error.message)):p.resolve(m.result)}return}try{
   if(m.method==='Target.detachedFromTarget'){detached.add(m.params.sessionId);cancelCalls(m.params.sessionId)}
   if(m.method==='Target.attachedToTarget'){const s=m.params.sessionId;targetSessions.set(m.params.targetInfo.targetId,s);report.push({attachedTarget:{type:m.params.targetInfo.type,url:m.params.targetInfo.url,waitingForDebugger:m.params.waitingForDebugger}});await call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]},s);if(m.params.waitingForDebugger)await call('Runtime.runIfWaitingForDebugger',{},s)}
-  if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.pathname==='/media-stall')mediaStallRequests++;if(u.pathname==='/photo.php'&&u.searchParams.has('fbid'))photoDetailRequests++;if(u.pathname==='/fixture/story.webm'||u.pathname==='/fixture/cross-origin.webm'){const range=Object.entries(m.params.request.headers).find(([k])=>k.toLowerCase()==='range')?.[1]?.match(/^bytes=(\d+)-(\d*)$/);const start=range?Number(range[1]):0,end=range?.[2]?Math.min(Number(range[2]),storyVideo.length-1):storyVideo.length-1;const headers=[{name:'Content-Type',value:'video/webm'},{name:'Accept-Ranges',value:'bytes'}];if(range)headers.push({name:'Content-Range',value:`bytes ${start}-${end}/${storyVideo.length}`});await call('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:range?206:200,responseHeaders:headers,body:storyVideo.subarray(start,end+1).toString('base64')},m.sessionId);return}if(u.pathname==='/fixture/redirect-away'||u.pathname==='/stories/login'){await call('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:302,responseHeaders:[{name:'Location',value:u.pathname==='/stories/login'?'https://www.facebook.com/login':'https://example.test/login'}]},m.sessionId);return}if(u.pathname==='/fixture/cancel-start')cancelHoverStarted=true;const page=u.pathname.startsWith('/stories/fixture')?fixture.replace('const main=',`window.__serverStorySeen=${storySeenRequests>0};const main=`):fixture;let body=Buffer.from(['www.facebook.com','example.test'].includes(u.hostname)?page:'').toString('base64');if(u.pathname==='/api/graphql/'){const form=m.params.request.method==='GET'?u.searchParams:new URLSearchParams(m.params.request.postData);const docId=u.searchParams.get('doc_id')||form.get('doc_id');if(form.get('__crn')==='duplicate-b')await new Promise(resolve=>setTimeout(resolve,800));if(docId==='111')storySeenRequests++;if(docId==='27028962643386672')photoQueryRequests++;const p=JSON.parse(form.get('variables'));const mode=p?.receiptMode;body=Buffer.from(docId==='27028962643386672'?JSON.stringify({padding:form.get('__crn')==='large'?'x'.repeat(8*1024*1024+1):'',data:{node:{id:'collection',pageItems:{edges:[{node:{__typename:'TimelineAppCollectionItem',node:{__typename:'Photo',id:['ranked','missing-page','three'].includes(form.get('__crn'))?'1':form.get('__crn')==='extra-b'?'3':'2',viewer_image:{uri:form.get('__crn')==='empty'?'':form.get('__crn')==='rehydrate'?'https://fixture.fbcdn.net/media':form.get('__crn')==='ranked'?'https://top.fbcdn.net/media':form.get('__crn')==='expired'?'https://fresh.fbcdn.net/media':form.get('__crn')==='missing-page'?'https://late.fbcdn.net/media':form.get('__crn')==='invalid-later'?'https://allowed.fbcdn.net/media':form.get('__crn')==='three'?'https://third.fbcdn.net/media':'https://invalid.example/2.jpg'}}}},...(form.get('__crn')==='duplicate-a'?[{node:{__typename:'TimelineAppCollectionItem',node:{__typename:'Photo',id:'3',viewer_image:{uri:'https://invalid.example/3.jpg'}}}}]:[])],page_info:form.get('__crn')==='oversize'?{end_cursor:'x'.repeat(4097),has_next_page:true}:{end_cursor:'cursor2',has_next_page:false}}}}}):mode==='malformed'?'not json':JSON.stringify(p?{data:{story_create:{story:{url:mode==='external'?'https://example.test/fixture/posts/'+p.id:'https://www.facebook.com/fixture/posts/'+p.id,default_actor:{id:mode==='wrongActor'?'999':'12345'}}}}}:{errors:[{message:'fixture publish failed'}]})).toString('base64')}await call('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html; charset=utf-8'}],body},m.sessionId)}
+  if(m.method==='Fetch.requestPaused'){const u=new URL(m.params.request.url);if(u.pathname==='/media-stall')mediaStallRequests++;if(u.pathname==='/photo.php'&&u.searchParams.has('fbid'))photoDetailRequests++;if(u.pathname==='/fixture/story.webm'||u.pathname==='/fixture/cross-origin.webm'){const range=Object.entries(m.params.request.headers).find(([k])=>k.toLowerCase()==='range')?.[1]?.match(/^bytes=(\d+)-(\d*)$/);const start=range?Number(range[1]):0,end=range?.[2]?Math.min(Number(range[2]),storyVideo.length-1):storyVideo.length-1;const headers=[{name:'Content-Type',value:'video/webm'},{name:'Accept-Ranges',value:'bytes'}];if(range)headers.push({name:'Content-Range',value:`bytes ${start}-${end}/${storyVideo.length}`});await call('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:range?206:200,responseHeaders:headers,body:storyVideo.subarray(start,end+1).toString('base64')},m.sessionId);return}if(u.pathname==='/fixture/redirect-away'||u.pathname==='/stories/login'){await call('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:302,responseHeaders:[{name:'Location',value:u.pathname==='/stories/login'?'https://www.facebook.com/login':'https://example.test/login'}]},m.sessionId);return}if(u.pathname==='/fixture/cancel-start')cancelHoverStarted=true;const page=u.pathname.startsWith('/stories/fixture')?fixture.replace('const main=',`window.__serverStorySeen=${storySeenRequests>0};const main=`):fixture;let body=Buffer.from(['www.facebook.com','example.test'].includes(u.hostname)?page:'').toString('base64');if(u.pathname==='/api/graphql/'){const form=m.params.request.method==='GET'?u.searchParams:new URLSearchParams(m.params.request.postData);const docId=u.searchParams.get('doc_id')||form.get('doc_id');if(form.get('__crn')==='duplicate-b')await new Promise(resolve=>setTimeout(resolve,800));if(docId==='111')storySeenRequests++;if(docId==='27028962643386672')photoQueryRequests++;const p=JSON.parse(form.get('variables'));const mode=p?.receiptMode;body=Buffer.from(docId==='27028962643386672'?JSON.stringify({padding:form.get('__crn')==='large'?'x'.repeat(8*1024*1024+1):'',data:{node:{id:'collection',pageItems:{edges:[{node:{__typename:'TimelineAppCollectionItem',node:{__typename:'Photo',id:['ranked','missing-page','three'].includes(form.get('__crn'))?'1':form.get('__crn')==='extra-b'?'3':'2',viewer_image:{uri:form.get('__crn')==='empty'?'':form.get('__crn')==='rehydrate'?'https://fixture.fbcdn.net/media':form.get('__crn')==='ranked'?'https://top.fbcdn.net/media':form.get('__crn')==='expired'?'https://fresh.fbcdn.net/media':form.get('__crn')==='missing-page'?'https://late.fbcdn.net/media':form.get('__crn')==='invalid-later'?'https://allowed.fbcdn.net/media':form.get('__crn')==='three'?'https://third.fbcdn.net/media':'https://invalid.example/2.jpg'}}}},...(form.get('__crn')==='duplicate-a'?[{node:{__typename:'TimelineAppCollectionItem',node:{__typename:'Photo',id:'3',viewer_image:{uri:'https://invalid.example/3.jpg'}}}}]:[])],page_info:form.get('__crn')==='oversize'?{end_cursor:'x'.repeat(4097),has_next_page:true}:{end_cursor:'cursor2',has_next_page:false}}}}}):mode==='malformed'?'not json':JSON.stringify(p&&mode?.startsWith('pending')?{data:{story_create:{story:null,story_id:mode==='pendingOpaque'?'opaque':Buffer.from('S:_I'+(mode==='pendingForeign'?'999':'12345')+':'+p.id+':'+p.id).toString('base64'),post_id:mode==='pendingOpaque'?null:p.id}}}:p?{data:{story_create:{story:{url:mode==='external'?'https://example.test/fixture/posts/'+p.id:'https://www.facebook.com/fixture/posts/'+p.id,default_actor:{id:mode==='wrongActor'?'999':'12345'}}}}}:{errors:[{message:'fixture publish failed'}]})).toString('base64')}await call('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html; charset=utf-8'}],body},m.sessionId)}
  }catch(e){if(!(e instanceof TargetClosed)&&!e.message.includes('Session with given id not found')&&!e.message.includes('Invalid InterceptionId'))report.push({harnessError:e.message,event:m.method,sessionId:m.sessionId||m.params.sessionId})}};
  report.push({runtime:{node:process.version,platform:process.platform,browser:await call('Browser.getVersion')}});
  await call('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
@@ -43,7 +45,9 @@ try{
  env={...process.env,FB_STATE:path.join(temp,'state'),FB_CDP:'ws://127.0.0.1:'+port+wsPath,FB_TIMEOUT:'40'};delete env.FB_SOCK;
  assert.match(await fb('status'),/logged in as 12345/);
  const failures=[];
- async function check(name,fn){if(process.env.E2E_ONLY&&!name.includes(process.env.E2E_ONLY))return;try{await fn();report.push({check:name,pass:true})}catch(e){failures.push(name);report.push({check:name,pass:false,error:e.message})}finally{if(name.startsWith('recipient nickname'))await evaluate('for(const key of Object.keys(localStorage))if(key.startsWith("recipient"))localStorage.removeItem(key);JSON.stringify(true)')}}
+ // E2E_SHARD=i/n runs every n-th check, starting with the i-th (from 0): a check sets up what it needs
+ const [shard,shards]=(process.env.E2E_SHARD||'0/1').split('/').map(Number);let index=0;
+ async function check(name,fn){if(index++%shards!==shard||process.env.E2E_ONLY&&!name.includes(process.env.E2E_ONLY))return;try{await fn();report.push({check:name,pass:true})}catch(e){failures.push(name);report.push({check:name,pass:false,error:e.message})}finally{if(name.startsWith('recipient nickname'))await evaluate('for(const key of Object.keys(localStorage))if(key.startsWith("recipient"))localStorage.removeItem(key);JSON.stringify(true)').then(()=>fb('stop'))/* its Messenger page */}}
  await check('recipient nickname bridge: friend name, profile ref, handle and URL',async()=>{
   await evaluate('localStorage.recipientMode="true";localStorage.restored="true";JSON.stringify(true)');
   const text='recipient identity check';
@@ -79,6 +83,16 @@ try{
   await assert.rejects(()=>fb('send','Alice','must not send'),/no chat.*exact friend/);
   assert.deepEqual(await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))'),before);
  });
+ await check('recipient nickname bridge: a friend list Facebook has not finished never sends',async()=>{
+  await evaluate('localStorage.recipientMode="true";localStorage.restored="true";localStorage.recipientStoreMore="true";JSON.stringify(true)');
+  const before=await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))');
+  await assert.rejects(()=>fb('send','Alice Nguyễn','must not send'),/could not finish scanning your friend list/);
+  assert.deepEqual(await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))'),before);
+ });
+ await check('recipient nickname bridge: a finished friend list may hold entries without a card',async()=>{
+  await evaluate('localStorage.recipientMode="true";localStorage.restored="true";localStorage.recipientStoreExtra="true";JSON.stringify(true)');
+  assert.match(await fb('send','Alice Nguyễn','not sent','--dry'),/^dry: .*not sent/);
+ });
  await check('recipient nickname bridge: unverified menu or foreign thread never sends',async()=>{
   await evaluate('localStorage.recipientMode="true";localStorage.restored="true";JSON.stringify(true)');
   const before=await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))');
@@ -97,6 +111,7 @@ try{
  });
  await check('recipient nickname bridge: incomplete chats never fall through to friends',async()=>{
   await evaluate('localStorage.recipientMode="true";localStorage.recipientChatIncomplete="true";localStorage.restored="true";JSON.stringify(true)');
+  await fb('stop'); // an open Messenger page has the old list
   await fb('chats','-n','5000');
   const before=await evaluate('JSON.stringify(JSON.parse(localStorage.messages||"[]"))');
   await assert.rejects(()=>fb('send','Alice Nguyễn','must not fall through','--dry'),/could not finish scanning your chat list/);
@@ -410,6 +425,31 @@ try{
    assert.equal(posts[0].text,'Existing profile post');
   }finally{await fb('page','authors','close')}
  });
+ await check('post finds the composer in any language and refuses other dialogs',async()=>{
+  const flags=v=>evaluate(`for(const k of ['composerLayout','postLabel','publishWaitsForText','composerNext','noteShared'])localStorage.removeItem(k);Object.assign(localStorage,${JSON.stringify(v)});JSON.stringify(true)`);
+  try{
+   await flags({composerLayout:'"card"',postLabel:'"Közzététel"',publishWaitsForText:'true'});
+   const posted=await fb('post','any language post','--to','me');assert.match(posted,/^posted\t/);await fb('delete',posted.split('\t')[1]);
+   await flags({composerLayout:'"noteOnly"'});
+   await assert.rejects(()=>fb('post','never a note','--to','me'),/wrong dialog.*Share note.*nothing was posted/);
+   assert.equal(await evaluate('localStorage.noteShared||"false"'),false);
+   await flags({composerNext:'true'});
+   const next=await fb('post','next step post','--to','me');assert.match(next,/^posted\t/);await fb('delete',next.split('\t')[1]);
+  }finally{await flags({})}
+ });
+ await check('post never presses an unrecognised Next as if it were Post',async()=>{
+  const flags=v=>evaluate(`for(const k of ['composerNext','nextLabel','nextWaitsForText','nextClicked','publishAttempted'])localStorage.removeItem(k);Object.assign(localStorage,${JSON.stringify(v)});JSON.stringify(true)`);
+  const count=()=>evaluate('JSON.stringify(JSON.parse(localStorage.posts||"[]").length)');
+  const before=await count(),original=env;
+  env={...env,FB_STATE:path.join(temp,'unknown-next-state'),FB_TIMEOUT:'5'};
+  try{
+   await flags({composerNext:'true',nextLabel:'"Tovább"',nextWaitsForText:'true'});
+   await assert.rejects(()=>fb('post','never advance unknown next','--to','me'));
+   assert.equal(await count(),before);
+   assert.equal(await evaluate('localStorage.nextClicked||"false"'),false);
+   assert.equal(await evaluate('localStorage.publishAttempted||"false"'),false);
+  }finally{try{await fb('stop')}finally{env=original;await flags({})}}
+ });
  await check('post text omits only actual trailing collapse controls',async()=>{
   await fb('page','posttext','open','https://www.facebook.com/fixture');
   for(const label of ['See less','Thu gọn','Afficher moins','Réduire']){
@@ -443,6 +483,7 @@ try{
   }finally{await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(saved)});for(const k of ['collapsedBody','expandDelay','expandLabel'])localStorage.removeItem(k);JSON.stringify(true)`)}
  });
  await check('PIN modal send is single and confirmed in three locales',async()=>{for(const locale of ['en','vi','fr']){
+  await fb('stop'); // Messenger stays open between commands; a new one shows the prompt
   await evaluate(`localStorage.restored="false";localStorage.removeItem("unlocked");localStorage.locale=JSON.stringify("${locale}");JSON.stringify(true)`);
   // While history is locked a send must report blocked, never clear the
   // restore prompt by declining it on the user's behalf.
@@ -485,6 +526,109 @@ try{
   assert.match(await fb('react',ref,'none'),/^reacted none/);assert.equal(await state(),'none');
   assert.match(await fb('react',ref,'like'),/^reacted like/);assert.equal(await state(),'Like');
   assert.match(await fb('react',ref,'none'),/^reacted none/);assert.equal(await state(),'none');
+ });
+ await check('post reactions read the selected one from the data store, whatever the label says',async()=>{
+  const saved=await evaluate('JSON.stringify(JSON.parse(localStorage.posts||"null"))'),ref='/fixture/posts/100';
+  const state=()=>evaluate('JSON.stringify(JSON.parse(localStorage.posts)[0].reaction||"none")');
+  try{
+   await evaluate('localStorage.posts=JSON.stringify([{id:"100",text:"React here",aud:"me"}]);localStorage.reactionAuthor=JSON.stringify("Love Haha");JSON.stringify(true)');
+   assert.match(await fb('react',ref,'none'),/^reacted none/);assert.equal(await state(),'none');
+   for(const [kind,name] of [['like','Like'],['like','Like'],['haha','Haha'],['none','none']]){assert.match(await fb('react',ref,kind),new RegExp('^reacted '+kind));assert.equal(await state(),name)}
+  }finally{await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(saved)});localStorage.removeItem("reactionAuthor");JSON.stringify(true)`)}
+ });
+ const social=async(posts,run)=>{
+  const saved=await evaluate('JSON.stringify(localStorage.posts||null)');
+  await evaluate(`localStorage.social="true";localStorage.posts=JSON.stringify(${JSON.stringify(posts)});JSON.stringify(true)`);
+  try{await run(async()=>evaluate('JSON.stringify(JSON.parse(localStorage.posts))'))}
+  finally{await evaluate(`for(const k of ["social","groupApproval","deadButtons","earlyPress","gs-7001"])localStorage.removeItem(k);for(const k of Object.keys(localStorage))if(k.startsWith("relation."))localStorage.removeItem(k);${saved===null?'localStorage.removeItem("posts")':`localStorage.posts=${JSON.stringify(saved)}`};JSON.stringify(true)`)}
+ };
+ await check('friend requests, birthdays and saved things are listed once each',async()=>{
+  assert.match(await fb('requests'),/^Rosa Request\tu\w+\t2 mutual friends\nSam Second\tu\w+\t3 weeks\nTess Third\tu\w+\t4 weeks$/);
+  assert.equal((await fb('requests','-n','1')).split('\n').filter(l=>/\tu/.test(l)).length,1);
+  const birthdays=await fb('birthdays');assert.match(birthdays,/^Ann Day\tu\w+\tDecember 22$/m);assert.match(birthdays,/^Bo Next\tu\w+\tDecember 24, 2001$/m);assert.doesNotMatch(birthdays,/Someone/);
+  const saved=(await fb('saved')).split('\n');
+  assert.match(saved[0],/^p\w+\tA saved post\tpost$/);assert.match(saved[1],/^p\w+\tA saved reel\tvideo$/);assert.equal(saved[2],'https://example.org/article\tAn article\tlink');assert.match(saved[3],/^p\w+/);
+ });
+ await check('friend requests are answered, and friends removed, only when asked for real',async()=>social([],async()=>{
+  const state=key=>evaluate(`JSON.stringify(JSON.parse(localStorage["relation.${key}"]||"null")?.relation||null)`);
+  assert.match(await fb('friend-accept','/relation.request','--dry'),/^dry: possible/);assert.equal(await state('request'),null);
+  assert.equal(await fb('friend-accept','/relation.request'),'friend request accepted');assert.equal(await state('request'),'friend');
+  assert.equal(await fb('friend-accept','/relation.request'),'already friends');
+  assert.match(await fb('unfriend','/relation.request','--dry'),/^dry: possible/);assert.equal(await state('request'),'friend');
+  assert.equal(await fb('unfriend','/relation.request'),'unfriended');assert.equal(await state('request'),'none');
+  assert.equal(await fb('unfriend','/relation.request'),'not friends');
+  await assert.rejects(()=>fb('friend-accept','/relation.request'),/no friend request from this person/);
+  await evaluate('localStorage.removeItem("relation.request");JSON.stringify(true)');
+  assert.equal(await fb('friend-decline','/relation.request'),'friend request declined');assert.equal(await state('request'),'none');
+  await assert.rejects(()=>fb('unfriend','Rosa Request'),/use a profile ref/);await assert.rejects(()=>fb('unfriend','/relation.friend','/relation.page'),/usage: unfriend/);
+ }));
+ await check('follow and unfollow work for pages and for friends, and repeat without effect',async()=>social([],async()=>{
+  const state=key=>evaluate(`JSON.stringify(JSON.parse(localStorage["relation.${key}"]))`);
+  assert.match(await fb('follow','/relation.page','--dry'),/^dry: possible/);
+  await evaluate('localStorage.earlyPress="true";JSON.stringify(true)');
+  assert.equal(await fb('follow','/relation.page'),'following');assert.equal((await state('page')).relation,'followed');
+  assert.equal(await fb('follow','/relation.page'),'already following');
+  assert.equal(await fb('unfollow','/relation.page'),'unfollowed');assert.equal((await state('page')).relation,'page');
+  assert.equal(await fb('unfollow','/relation.page'),'not following');
+  assert.equal(await fb('unfollow','/relation.friend'),'unfollowed');assert.deepEqual(await state('friend'),{relation:'friend',following:false});
+  assert.equal(await fb('unfollow','/relation.friend'),'not following');
+  assert.equal(await fb('follow','/relation.friend'),'following');assert.equal((await state('friend')).following,true);
+ }));
+ await check('a post is saved, unsaved and edited in place',async()=>social([{id:'100',text:'Old words',aud:'me'}],async posts=>{
+  const ref='/fixture/posts/100';
+  assert.match(await fb('save',ref,'--dry'),/^dry: possible/);assert.ok(!(await posts())[0].saved);
+  assert.equal(await fb('save',ref),'saved');assert.equal((await posts())[0].saved,true);assert.equal(await fb('save',ref),'already saved');
+  assert.equal(await fb('unsave',ref),'unsaved');assert.equal((await posts())[0].saved,false);assert.equal(await fb('unsave',ref),'not saved');
+  await evaluate('localStorage.earlyPress="true";JSON.stringify(true)');
+  assert.equal(await fb('edit',ref,'New words\nin two lines'),'edited');assert.equal((await posts())[0].text.replace(/\n+/g,'\n').trim(),'New words\nin two lines');
+ }));
+ await check('presses without effect and missing posts are never reported as done',async()=>social([{id:'100',text:'Keep me',aud:'me'}],async posts=>{
+  await evaluate('localStorage.deadButtons="true";JSON.stringify(true)');
+  await Promise.all([['friend-accept','/relation.request'],['friend-decline','/relation.request'],['unfriend','/relation.friend'],['unfollow','/relation.friend'],['follow','/relation.page'],['save','/fixture/posts/100']].map(args=>assert.rejects(()=>fb(...args),/not confirmed by facebook/,args.join(' '))));
+  /* the address of a missing post leads to the profile, whose first post is another one */
+  for(const args of [['edit','/fixture/posts/999','Overwritten'],['delete','/fixture/posts/999'],['save','/fixture/posts/999'],['comment','/fixture/posts/999','Lost']])await assert.rejects(()=>fb(...args),/post not found/);
+  assert.deepEqual(await posts(),[{id:'100',text:'Keep me',aud:'me'}]);
+ }));
+ await check('comments, replies and comment reactions reach the right comment',async()=>social([{id:'100',text:'Talk here',aud:'me',comments:[{by:'Ann',text:'First thought'},{by:'Bob',text:'Second thought'}]},{id:'101',text:'Slow',aud:'me',comments:[{by:'Ann',text:'Thanks a lot'}],later:[{by:'Bob',text:'Thanks'},{by:'Cy',text:'Look there',link:2}]}],async posts=>{
+  const ref='/fixture/posts/100',comments=async()=>(await posts())[0].comments;
+  await fb('comment',ref,'Mine');assert.deepEqual((await comments())[2],{by:'Me',text:'Mine'});
+  await fb('comment',ref,'Agreed','--reply','second THOUGHT');assert.deepEqual((await comments())[3],{by:'Me',text:'Bob Agreed',to:'Second thought'});
+  await assert.rejects(()=>fb('comment',ref,'Lost','--reply','thought'),/several comments contain that text/);
+  assert.match(await fb('react',ref,'haha','--comment','First thought'),/^reacted haha/);assert.equal((await comments())[0].reaction,'Haha');
+  assert.match(await fb('react',ref,'none','--comment','First thought'),/^reacted none/);assert.ok(!(await comments())[0].reaction);
+  assert.match(await fb('react','/fixture/posts/101','love','--comment','thanks'),/^reacted love/);assert.deepEqual((await posts())[1].comments.map(c=>c.reaction||null),[null,'Love',null]);
+  /* a link to another comment does not stand for the comment it is in */
+  assert.match(await fb('react','/fixture/posts/101','love','--comment','Look there'),/^reacted love/);assert.deepEqual((await posts())[1].comments.map(c=>c.reaction||null),[null,'Love','Love']);
+  /* a reply names the comment above it in its address: its reaction is not that comment's */
+  assert.match(await fb('react',ref,'love','--comment','Agreed'),/^reacted love/);assert.match(await fb('react',ref,'love','--comment','Second thought'),/^reacted love/);
+  assert.deepEqual((await comments()).map(c=>c.reaction||null),[null,'Love',null,'Love']);
+  assert.match(await fb('react',ref,'none','--comment','Second thought'),/^reacted none/);assert.match(await fb('react',ref,'none','--comment','Agreed'),/^reacted none/);
+  await assert.rejects(()=>fb('react',ref,'like','--comment',' '),/--comment needs text/);await assert.rejects(()=>fb('comment',ref,'Lost','--reply',''),/--reply needs text/);
+  const post=(await posts())[0];assert.ok(!post.reaction);assert.equal(post.comments.length,4);
+  assert.equal(await fb('comment',ref,'First thought 🎉'),'commented');assert.match(await fb('view',ref),/\tFirst thought 🎉$/m);
+  assert.equal(await fb('comment',ref,'see https://example.org/x'),'commented');
+  for(const [text,at] of [['First thought 🎉',4],['First thought',0]]){assert.match(await fb('react',ref,'wow','--comment',text),/^reacted wow/);assert.equal((await comments())[at].reaction,'Wow')}
+  assert.deepEqual((await comments()).map(c=>c.reaction||null),['Wow',null,null,null,'Wow',null]);
+ }));
+ await check('a post is shared with own words, and one is written to a group',async()=>social([{id:'100',text:'Worth sharing',aud:'me'}],async posts=>{
+  assert.match(await fb('post','Look at this','--share','/fixture/posts/100','--to','me','--dry'),/dry/);const before=await posts();assert.equal(before.length,1);assert.ok(!before[0].reaction&&!before[0].comments);
+  assert.match(await fb('post','Look at this','--share','/fixture/posts/100','--to','me'),/^posted\t/);
+  const [shared,original]=await posts();assert.equal(shared.shared,'100');assert.equal(shared.text,'Look at this');assert.equal(shared.aud,'me');assert.ok(!original.comments);
+  assert.match(await fb('post','--share','/fixture/posts/100','--to','me'),/^posted\t/);assert.equal((await posts())[0].text,'');
+  await assert.rejects(()=>fb('post','Hello group','--group','/groups/7001'),/not a member/);const count=(await posts()).length;await assert.rejects(()=>fb('post','Lost words','--group','/groups/7009'),/this group did not open/);assert.equal((await posts()).length,count);await evaluate('localStorage["gs-7001"]=JSON.stringify("joined");JSON.stringify(true)');
+  assert.match(await fb('post','Hello group','--group','/groups/7001'),/^posted\t/);const [group]=await posts();assert.equal(group.group,'7001');assert.equal(group.text,'Hello group');
+  await evaluate('localStorage.groupApproval="true";JSON.stringify(true)');assert.match(await fb('post','Held back','--group','/groups/7001'),/^pending\tp/);
+  await evaluate('localStorage.receiptMode=JSON.stringify("pending");JSON.stringify(true)');
+  try{assert.match(await fb('post','Held back too','--group','/groups/7001'),/^pending\tp/)}finally{await evaluate('localStorage.removeItem("receiptMode");localStorage.removeItem("groupApproval");JSON.stringify(true)')}
+  assert.match(await fb('post','Who is waiting for approval?','--group','/groups/7001'),/^posted\tp/);
+  await assert.rejects(()=>fb('post','x','--group','/groups/7001','--to','me'),/cannot be combined/);
+ }));
+ await check('post audience shown as a captioned row can be changed',async()=>{
+  await evaluate('localStorage.audienceRow="true";JSON.stringify(true)');
+  try{
+   const [status,ref]=(await fb('post','row audience post','--to','me')).split('\t');assert.equal(status,'posted');
+   assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.posts)[0].aud)'),'me');assert.equal(await fb('delete',ref),'deleted');
+  }finally{await evaluate('localStorage.removeItem("audienceRow");JSON.stringify(true)')}
  });
  await check('post reactions wait out a slow picker',async()=>{
   await evaluate('localStorage.pickerDelay="1600";JSON.stringify(true)');
@@ -676,12 +820,29 @@ try{
    await evaluate(`localStorage.removeItem("${flag}");localStorage.removeItem("failPublish");JSON.stringify(true)`);
   }
  });
+ await check('a pending creation is verified on its own page, or reported as pending',async()=>{
+  const clear=text=>evaluate(`localStorage.posts=JSON.stringify(JSON.parse(localStorage.posts).filter(p=>p.text!==${JSON.stringify(text)}));localStorage.removeItem("receiptMode");JSON.stringify(true)`);
+  await evaluate('localStorage.receiptMode=JSON.stringify("pending");JSON.stringify(true)');
+  assert.match(await fb('post','pending published','--to','me'),/^posted\tp\w+\t\/12345\/posts\/\d+$/);
+  await clear('pending published');
+  await evaluate('localStorage.receiptMode=JSON.stringify("pendingOpaque");JSON.stringify(true)');
+  assert.equal((await fb('post','pending unknown id','--to','me')).trim(),'pending');
+  await clear('pending unknown id');
+ });
+ await check('a post with emoji drawn as images reads back whole',async()=>{
+  const text='emoji \u{1F600} body';
+  await evaluate('localStorage.emojiImages="true";JSON.stringify(true)');
+  try{const result=await fb('post',text,'--to','me');assert.match(result,/^posted\t/);const [,ref]=result.split('\t');assert.ok((await fb('view',ref)).includes(text));await fb('delete',ref)}finally{await evaluate('localStorage.removeItem("emojiImages");JSON.stringify(true)')}
+ });
  await check('invalid creation evidence never returns a post receipt',async()=>{
-  for(const mode of ['wrongActor','external','malformed']){
+  const attempt=async(mode,run)=>{
    await evaluate(`localStorage.receiptMode=JSON.stringify("${mode}");JSON.stringify(true)`);
-   await assert.rejects(()=>fb('post','invalid receipt '+mode,'--to','me'));
-   await evaluate(`localStorage.posts=JSON.stringify(JSON.parse(localStorage.posts).filter(p=>p.text!=="invalid receipt ${mode}"));localStorage.removeItem("receiptMode");JSON.stringify(true)`);
-  }
+   try{await run(()=>fb('post','receipt '+mode,'--to','me'))}
+   finally{await evaluate(`localStorage.posts=JSON.stringify(JSON.parse(localStorage.posts).filter(p=>p.text!=="receipt ${mode}"));localStorage.removeItem("receiptMode");JSON.stringify(true)`)}
+  };
+  for(const mode of ['wrongActor','external','malformed'])await attempt(mode,post=>assert.rejects(post));
+  // a pending post can carry another number of the same account: reading it back on the own profile proves it
+  await attempt('pendingForeign',async post=>assert.match(await post(),/^posted\t/));
  });
  await check('fill rejects covered and non-text controls before editing',async()=>{
   await fb('page','fill','open','https://www.facebook.com/fixture');
@@ -805,8 +966,34 @@ try{
   const text='multiline first\nsecond line';const receipt=await fb('post',text,'--to','me');assert.match(receipt,/^posted\tp[a-z0-9]+\t/);assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.posts)[0].text)'),text);await fb('delete',receipt.split('\t')[1]);
   assert.match(await fb('send','42',text),/^sent/);assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.messages).filter(x=>x==="multiline first\\nsecond line").length)'),1);
  });
+ await check('recipient nickname bridge: an encrypted chat that stays locked by address opens from the list',async()=>{
+  await evaluate('localStorage.recipientMode="true";localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.recipientAddressStuck="true";JSON.stringify(true)');
+  await fb('stop');
+  assert.match(await fb('read','https://www.facebook.com/messages/e2ee/t/900/','-n','3'),/me: Earlier message/);
+  await fb('stop');
+  assert.match(await fb('read','77','-n','3'),/me: Earlier message/); // another chat is open when it switches
+  assert.match(await fb('send','https://www.facebook.com/messages/e2ee/t/900/','confirmed from the list'),/^sent/);
+  assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.messages).filter(x=>x==="confirmed from the list").length)'),1);
+  assert.equal(await evaluate('JSON.stringify(JSON.parse(localStorage.sentThread))'),'/messages/e2ee/t/900/');
+ });
+ await check('a chat moved to end-to-end encryption is continued for text and for a file',async()=>{
+  const png=path.join(temp,'moved.png');await writeFile(png,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64'));
+  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.e2eeMoved="true";JSON.stringify(true)');
+  try{
+   for(const extra of [[],['--file',png]]){await fb('stop');assert.match(await fb('send','42','moved chat','--dry',...extra),new RegExp('^dry: .*"moved chat".*"blobs":'+(extra.length?1:0)))}
+   // the same text is in the history, which shows only later: it must not pass for the new message
+   await fb('stop');assert.match(await fb('send','42','Earlier message'),/^sent/);
+   assert.deepEqual(await evaluate('JSON.stringify(JSON.parse(localStorage.messages))'),['Earlier message','Earlier message']);
+  }finally{await evaluate('localStorage.removeItem("e2eeMoved");JSON.stringify(true)');await fb('stop')}
+ });
+ await check('read waits for messages that are still being decrypted',async()=>{
+  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.slowHistory="true";JSON.stringify(true)');
+  await fb('stop');
+  try{assert.match(await fb('read','42','-n','3'),/me: Earlier message/)}finally{await evaluate('localStorage.removeItem("slowHistory");JSON.stringify(true)')}
+ });
  await check('message react and reply work through the message toolbar',async()=>{
-  await evaluate('localStorage.restored="true";JSON.stringify(true)');
+  await evaluate('localStorage.restored="true";localStorage.messages=JSON.stringify(["Earlier message"]);localStorage.removeItem("reactions");JSON.stringify(true)');
+  await fb('stop');
   assert.match(await fb('send','42','react target message'),/^sent/);
   assert.match(await fb('msgreact','42','love','--match','react target message'),/^reacted/);
   assert.match(await fb('read','42','-n','6'),/❤️/);
@@ -838,6 +1025,30 @@ try{
  });
  await check('groups lists visible joined groups once with details',async()=>{
   assert.equal(await fb('groups','--urls'),'Paris Hikers\thttps://www.facebook.com/groups/1\tPrivate group · 2K members\nSolo\thttps://www.facebook.com/groups/2');
+ });
+ await check('posts take full text and permalink from the data store, and hover only when it is ambiguous',async()=>{
+  const saved=await evaluate('JSON.stringify(JSON.parse(localStorage.posts||"null"))');
+  const long='Stored story '.repeat(20)+'END 🎉',posts=[{id:'901',text:long,aud:'me'},{id:'902',text:'Same caption',aud:'me'},{id:'903',text:'Same caption',aud:'me'},{id:'904',text:'Also shared',aud:'me'}];
+  try{
+   // the text would never expand and the first timestamp never shows its link
+   await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(posts)});localStorage.collapsedBody="true";localStorage.expandDelay="600000";localStorage.storyStore="true";localStorage.sharedStories='[["905","Also shared"]]';JSON.stringify(true)`);
+   const rows=(await fb('posts','me','-n','4','--urls')).split('\n').map(r=>r.split('\t'));
+   assert.deepEqual(rows.map(r=>[r[0],r.at(-1)]),posts.map(p=>['/fixture/posts/'+p.id,p.text]));
+  }finally{await evaluate(`localStorage.posts=JSON.stringify(${JSON.stringify(saved)});for(const k of ['collapsedBody','expandDelay','storyStore','sharedStories'])localStorage.removeItem(k);JSON.stringify(true)`)}
+ });
+ await check('lists wait for a slow next page and stop once Facebook has no more',async()=>{
+  await evaluate('localStorage.slowGroups="true";localStorage.timelineEnd="true";JSON.stringify(true)');
+  try{
+   assert.equal(await fb('groups','--urls'),'Paris Hikers\thttps://www.facebook.com/groups/1\tPrivate group · 2K members\nSolo\thttps://www.facebook.com/groups/2\t\nLate Group\thttps://www.facebook.com/groups/3');
+   const start=performance.now();assert.match(await fb('posts','me','-n','10'),/Existing profile post/);assert(performance.now()-start<8000,'a finished timeline ends the wait');
+  }finally{await evaluate('localStorage.removeItem("slowGroups");localStorage.removeItem("timelineEnd");JSON.stringify(true)')}
+ });
+ await check('friends of someone else wait for the cards behind the profile header',async()=>{
+  assert.match(await fb('friends','@late-friends'),/^Friend One\tu[a-z0-9]+\t2 mutual friends$/);
+ });
+ await check('notifications: unread flag, clean text and older ones',async()=>{
+  const rows=(await fb('notifs','-n','5')).split('\n').map(r=>r.split('\t').slice(0,3));
+  assert.deepEqual(rows,[['2 hours ago','!','Alice commented on your post.'],['4 days ago','-','Bob sent you a friend request.'],['5 days ago','-','Carol liked your photo.']]);
  });
  await check('native editing commands cut and undo redo instead of silent no-op',async()=>{
   const mod=process.platform==='darwin'?'Meta':'Ctrl';await fb('page','edit','open','https://www.facebook.com/fixture');
@@ -993,20 +1204,20 @@ try{
   const saved=await evaluate('JSON.stringify(localStorage.posts||null)');
   await evaluate('localStorage.posts=JSON.stringify([{id:"100",text:"Badge post",aud:"me",badge:true}]);JSON.stringify(true)');
   try{
-   const feed=await fb('feed');
+   const feed=await fb('feed','--refresh','-n','1');
    assert.ok(feed.includes('Verified'),'badge shortened to Verified');
    assert.ok(!feed.includes('Accounts with a verified badge'),'tooltip sentence gone');
   }finally{await evaluate(saved==='null'?'localStorage.removeItem("posts");JSON.stringify(true)':'localStorage.posts='+saved+';JSON.stringify(true)');}
  });
  await check('timeout drops uncertain page and close frees its name',async()=>{
-  const original=env;env={...env,FB_STATE:path.join(temp,'timeout-state'),FB_TIMEOUT:'1'};
-  try{await fb('page','slow','open','https://www.facebook.com/fixture');await assert.rejects(()=>fb('page','slow','eval','new Promise(()=>{})'));await assert.rejects(()=>fb('page','slow','snapshot'));assert.equal(await fb('page','slow','close'),'closed');await fb('stop')}finally{env=original}
+  const original=env;env={...env,FB_STATE:path.join(temp,'timeout-state'),FB_TIMEOUT:'3'};
+  try{await fb('page','slow','open','https://www.facebook.com/fixture');await assert.rejects(()=>fb('page','slow','eval','new Promise(()=>{})'));await assert.rejects(()=>fb('page','slow','snapshot'));assert.equal(await fb('page','slow','close'),'closed')}finally{await fb('stop').catch(()=>{});env=original}
  });
  assert.deepEqual(failures,[],'E2E failures');
  assert.deepEqual(report.filter(x=>x.harnessError),[],'network interception errors');
 }finally{
  if(env)try{await exec(binary,['stop'],{env,timeout:10000})}catch{}
  if(socket){try{await call('Browser.close')}catch{}socket.close()}
- child.kill();await writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2)+'\n');await rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:250});
+ child.kill();await writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2)+'\n');await rm(temp,{recursive:true,force:true,maxRetries:60,retryDelay:250});
 }
 console.log('E2E passed; evidence: '+out);
