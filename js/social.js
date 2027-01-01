@@ -20,15 +20,25 @@
   add:/^(Add friend|Thêm bạn bè|Ajouter un ami|Ajouter)$/i,
   friends:/^(Friends|Bạn bè|Amis|Ami\(e\)s)$/i,
   unfriend:/^(Unfriend|Hủy kết bạn|Retirer de la liste d.ami.*|Retirer)$/i,
-  follow:/^(Follow|Theo dõi|Suivre|S.abonner)$/i,
-  following:/^(Following|Đang theo dõi|Suivi\(e\)|Abonné\(e\))$/i,
-  unfollow:/^(Unfollow|Bỏ theo dõi|Ne plus suivre|Se désabonner)$/i,
+  follow:/^(Follow|Theo dõi|Suivre|S.abonner|Sledovat|Sledovať|Подписаться|Jälgi)$/i,
+  following:/^(Following|Đang theo dõi|Suivi\(e\)|Abonnée?|Abonné\(e\)|Sledujete|Вы подписаны|Jälgid)$/i,
+  unfollow:/^(Unfollow|Bỏ theo dõi|Ne plus suivre|Se désabonner|Přestat sledovat|Prestať sledovať|Отписаться|Отменить подписку|Lõpeta jälgimine)$/i,
   yes:/^(Confirm|Xác nhận|Confirmer|Unfollow|Bỏ theo dõi|Update|Cập nhật|Mettre à jour|Unfriend|Hủy kết bạn)$/i,
  };
  const relation=re=>{
   const m=main(),tabs=m?.querySelector('[role=tablist]');if(!tabs)return null;
   const own=pressable(m,re).filter(b=>!b.closest('[role=tablist],[role=feed],[role=list],[role=article]')&&(tabs.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_PRECEDING));
   return own.length===1?own[0]:null;
+ };
+ /* the "…" menus of the header, also beside the tabs: what they share with the tabs holds no post */
+ const headerMenus=()=>{
+  const m=main(),tabs=m?.querySelector('[role=tablist]');if(!tabs)return [];
+  const cards=F.postCards();
+  return [...m.querySelectorAll('[role=button][aria-haspopup=menu]')].filter(b=>{
+   if(!visible(b)||!enabled(b)||b.closest('[role=tablist],[role=feed],[role=list],[role=article],[role=dialog]'))return false;
+   let box=tabs;while(!box.contains(b))box=box.parentElement;
+   return !!(tabs.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_PRECEDING)||!box.querySelector('[role=article],[role=feed]')&&!cards.some(c=>box.contains(c));
+  });
  };
  /* a declined request is gone when its button is, also a disabled one, while the page is complete */
  const declined=ms=>{
@@ -71,7 +81,9 @@
   commit=null;
   const settled={accept:'friends',unfriend:'add',follow:'following',unfollow:'follow'}[kind];
   const start={accept:'accept',decline:'decline',unfriend:'friends',follow:'follow',unfollow:'following'}[kind];
-  const seen=await waitFor(()=>settled&&relation(P[settled])?'already':relation(P[start])?'start':(kind==='follow'||kind==='unfollow')&&relation(P.friends)?'friend':null,12000,100);
+  const follows=kind==='follow'||kind==='unfollow',from=Date.now();
+  /* beside Add friend there may be no Follow button: give one a moment to appear, then look in the "…" menu */
+  const seen=await waitFor(()=>settled&&relation(P[settled])?'already':relation(P[start])?'start':follows&&relation(P.friends)?'friend':follows&&relation(P.add)&&Date.now()-from>=2000&&headerMenus().length?'more':null,12000,100)||(follows&&headerMenus().length?'more':null);
   if(seen==='already')return 'already';
   if(!seen)return kind==='decline'||kind==='accept'?'no friend request from this person':'no such button on this profile';
   if(seen==='start'&&['accept','decline','follow'].includes(kind)){
@@ -85,16 +97,22 @@
    };
    return 'ready';
   }
-  /* the rest sits in the menu of the Friends or Following button */
-  const button=()=>relation(seen==='friend'?P.friends:P[start]),want=P[kind],other=kind==='follow'?P.unfollow:kind==='unfollow'?P.follow:null;
-  await openMenu(button,other?either(want,other):want);
+  /* the rest sits in the menu of the Friends or Following button, or in a "…" menu */
+  const want=P[kind],other=kind==='follow'?P.unfollow:kind==='unfollow'?P.follow:null;
+  let button=()=>relation(seen==='friend'?P.friends:P[start]);
+  /* the one beside the tabs comes last in the page and is the likeliest */
+  if(seen==='more')for(const b of headerMenus().reverse()){
+   button=()=>b.isConnected?b:null;
+   if(await openMenu(button,either(want,other)))break;
+   await closeMenu();
+  }else await openMenu(button,other?either(want,other):want);
   const item=itemOf(want);
   if(!item){const done=other&&itemOf(other);await closeMenu();return done?'already':'not offered in the menu of this profile'}
   commit=async()=>{
    const done=()=>seen!=='friend'&&relation(P[settled]);
-   F.press(item);await confirmAsked(done,seen==='friend'?1200:4000);
-   /* the Friends button looks the same afterwards: only its menu tells */
-   if(seen==='friend')return menuOffers(button,other,want);
+   F.press(item);await confirmAsked(done,seen==='start'?4000:1200);
+   /* the Friends and "…" buttons look the same afterwards: only their menu tells */
+   if(seen!=='start')return !!done()||menuOffers(button,other,want);
    return !!await waitFor(done,10000,150)||'not confirmed by facebook';
   };
   return 'ready';

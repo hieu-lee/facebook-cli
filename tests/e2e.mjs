@@ -573,6 +573,13 @@ try{
   assert.equal(await fb('unfollow','/relation.friend'),'unfollowed');assert.deepEqual(await state('friend'),{relation:'friend',following:false});
   assert.equal(await fb('unfollow','/relation.friend'),'not following');
   assert.equal(await fb('follow','/relation.friend'),'following');assert.equal((await state('friend')).following,true);
+  /* not a friend: Follow is only in the "…" menu beside the tabs */
+  assert.match(await fb('unfollow','/relation.more','--dry'),/^dry: possible/);
+  assert.equal(await fb('unfollow','/relation.more'),'unfollowed');assert.deepEqual(await state('more'),{relation:'more',following:false});
+  assert.equal(await fb('unfollow','/relation.more'),'not following');
+  assert.equal(await fb('follow','/relation.more'),'following');assert.equal((await state('more')).following,true);
+  assert.equal(await fb('follow','/relation.more'),'already following');
+  await assert.rejects(()=>fb('follow','/relation.none'),/no such button on this profile/);
  }));
  await check('a post is saved, unsaved and edited in place',async()=>social([{id:'100',text:'Old words',aud:'me'}],async posts=>{
   const ref='/fixture/posts/100';
@@ -584,7 +591,7 @@ try{
  }));
  await check('presses without effect and missing posts are never reported as done',async()=>social([{id:'100',text:'Keep me',aud:'me'}],async posts=>{
   await evaluate('localStorage.deadButtons="true";JSON.stringify(true)');
-  await Promise.all([['friend-accept','/relation.request'],['friend-decline','/relation.request'],['unfriend','/relation.friend'],['unfollow','/relation.friend'],['follow','/relation.page'],['save','/fixture/posts/100']].map(args=>assert.rejects(()=>fb(...args),/not confirmed by facebook/,args.join(' '))));
+  await Promise.all([['friend-accept','/relation.request'],['friend-decline','/relation.request'],['unfriend','/relation.friend'],['unfollow','/relation.friend'],['unfollow','/relation.more'],['follow','/relation.page'],['save','/fixture/posts/100']].map(args=>assert.rejects(()=>fb(...args),/not confirmed by facebook/,args.join(' '))));
   /* the address of a missing post leads to the profile, whose first post is another one */
   for(const args of [['edit','/fixture/posts/999','Overwritten'],['delete','/fixture/posts/999'],['save','/fixture/posts/999'],['comment','/fixture/posts/999','Lost']])await assert.rejects(()=>fb(...args),/post not found/);
   assert.deepEqual(await posts(),[{id:'100',text:'Keep me',aud:'me'}]);

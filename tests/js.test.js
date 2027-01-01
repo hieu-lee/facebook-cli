@@ -12,6 +12,45 @@ const src = fs.readFileSync(path.join(__dirname, '../js/lib.js'), 'utf8');
 new Function(src).call(global.window);
 const F = global.window.__fb;
 
+// A person who takes friend requests: Follow is only in the header's "…" menu, whose items may mount late.
+// Preparing must never follow anyone, and a post's menu is never opened.
+(async () => {
+  const vm = require('vm');
+  let now = 0, opened = null, openedAt = 0, label = 'Follow', pressed = 0, cards = [];
+  const item = { get innerText() { return label; }, getAttribute: () => null };
+  const options = { innerText: 'Options', isConnected: true, closest: () => null, getAttribute: () => null };
+  const other = { ...options }, block = { innerText: 'Block', getAttribute: () => null };
+  const add = { innerText: 'Add friend', closest: () => null, getAttribute: () => null, above: true };
+  const header = { contains: () => true, querySelector: () => null };
+  const tabs = { parentElement: header, contains: () => false, compareDocumentPosition: b => (b.above ? 2 : 4) };
+  const main = { querySelector: () => tabs, querySelectorAll: s => (s.includes('haspopup') ? [options, other] : [add, options, other]) };
+  const G = {
+    clean: s => s.trim(), visible: () => true, enabled: () => true, postCards: () => cards, sleep: async ms => { now += ms; },
+    waitFor: async (f, ms, step = 100) => {
+      for (const end = now + ms; now <= end; now += step) { const v = await f(); if (v) return v; }
+      return null;
+    },
+    press: b => {
+      if (b === options || b === other) { opened = b; openedAt = now; return; }
+      assert.strictEqual(b, item); pressed++; opened = null; label = label === 'Follow' ? 'Unfollow' : 'Follow';
+    },
+  };
+  const ctx = vm.createContext({ window: { __fb: G }, Node: { DOCUMENT_POSITION_PRECEDING: 2 }, KeyboardEvent: class {}, Date: { now: () => now },
+    document: { activeElement: { dispatchEvent: () => { opened = null; } }, querySelector: () => main,
+      querySelectorAll: s => (s.includes('menuitem') && opened && now - openedAt >= 100 ? [opened === other ? block : item] : []) } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/social.js'), 'utf8'), ctx);
+  assert.strictEqual(await G.preparePerson('unfollow'), 'already');
+  assert.strictEqual(await G.preparePerson('follow'), 'ready');
+  assert.strictEqual(pressed, 0, 'preparing changes no relationship');
+  assert.strictEqual(await G.commit(), true);
+  assert.strictEqual(pressed, 1);
+  assert.strictEqual(await G.preparePerson('follow'), 'already');
+  opened = null; cards = [{}];
+  assert.strictEqual(await G.preparePerson('follow'), 'no such button on this profile');
+  assert.strictEqual(opened, null, 'a menu beside a post is not a header menu');
+  console.log('js follow in the header menu ok');
+})().catch(e => { console.error(e); process.exit(1); });
+
 // Facebook can replace the composer node while mounting the audience picker.
 // Only the picker's explicit Done action may be pressed, never the Post button.
 (async () => {

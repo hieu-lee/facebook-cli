@@ -340,7 +340,15 @@ if(location.pathname==='/search/people/'){
  const draw=()=>{head.replaceChildren();
   if(state.relation==='request')head.append(button('Respond',()=>{}),button('Confirm request',()=>set({relation:'friend'})),button('Delete request',()=>set({relation:'none'})));
   if(state.relation==='friend')head.append(button('Friends',()=>menu([['Edit friend list',()=>{}],state.following?['Unfollow',()=>set({following:false})]:['Follow',()=>set({following:true})],['Unfriend',()=>{const d=dialog();d.append('Unfriend?',button('Confirm',()=>{d.remove();set({relation:'none'})}),button('Cancel',()=>d.remove()))}]])));
-  if(state.relation==='none')head.append(button('Add friend',()=>{}));
+  if(state.relation==='none'||state.relation==='more')head.append(button('Add friend',()=>{}));
+  if(state.relation==='more'&&!main.querySelector('[aria-haspopup]')){
+   /* Follow is in the "…" beside the tabs; a post without a role has a menu too */
+   const dots=(label,entries)=>{const b=button(label,()=>menu(entries()));b.setAttribute('aria-haspopup','menu');return b};
+   const row=document.createElement('div'),tabs=main.querySelector('[role=tablist]'),post=document.createElement('div');tabs.replaceWith(row);
+   row.append(tabs,dots('Options',()=>[['Block',()=>{throw Error('blocked')}],state.following?['Unfollow',()=>set({following:false})]:['Follow',()=>set({following:true})]]));
+   post.innerHTML='<div data-ad-rendering-role="profile_name">Someone</div><div data-ad-rendering-role="like_button">Like</div>';
+   post.append(dots('Post options',()=>{throw Error('post menu opened')}));main.append(post);
+  }
   if(state.relation==='page')head.append(button('Follow',()=>set({relation:'followed'})));
   if(state.relation==='followed')head.append(button('Following',()=>{const d=dialog();let off=false;for(const t of ['Default','Unfollow']){const l=document.createElement('label');l.textContent=t;l.onclick=()=>{off=t==='Unfollow'};d.append(l)}d.append(button('Update',()=>{d.remove();if(off)set({relation:'page'})}),button('Cancel',()=>d.remove()))}));
  };
